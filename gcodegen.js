@@ -795,11 +795,69 @@
       + '\n; ' + T('Ende') + ' · ' + art + ' ' + lz.lic + ' · ' + lz.name;
   }
 
+  const MAX_GCODE_LINE_LENGTH = 127;
+  // Ausführbare Befehle werden an Wortgrenzen aufgeteilt. Dabei bleibt die
+  // G/M/T-Modalität in der ersten Zeile erhalten; lange Kommentartexte werden
+  // umgebrochen.
+  function limitGcodeLineLength(text) {
+    const out = [];
+    text.split(/\r?\n/).forEach(line => {
+      if (line.length <= MAX_GCODE_LINE_LENGTH) { out.push(line); return; }
+      const commentAt = line.indexOf(';');
+      const code = (commentAt < 0 ? line : line.slice(0, commentAt)).trimEnd();
+      if (code.length > MAX_GCODE_LINE_LENGTH) {
+        const words = code.trim().split(/\s+/).filter(Boolean);
+        let current = '';
+        for (const word of words) {
+          if (word.length > MAX_GCODE_LINE_LENGTH) {
+            if (current) { out.push(current); current = ''; }
+            for (let pos = 0; pos < word.length; pos += MAX_GCODE_LINE_LENGTH)
+              out.push(word.slice(pos, pos + MAX_GCODE_LINE_LENGTH));
+            continue;
+          }
+          const separator = current ? ' ' : '';
+          if (current && current.length + separator.length + word.length > MAX_GCODE_LINE_LENGTH) {
+            out.push(current);
+            current = word;
+          } else {
+            current += separator + word;
+          }
+        }
+        if (current) out.push(current);
+      } else if (code) {
+        out.push(code);
+      }
+      if (commentAt < 0) return;
+      const comment = line.slice(commentAt + 1).trim();
+      if (!comment) return;
+
+      let current = '; ';
+      for (const word of comment.split(/\s+/)) {
+        let rest = word;
+        while (rest.length > MAX_GCODE_LINE_LENGTH - 2) {
+          if (current.length > 2) { out.push(current); current = '; '; }
+          out.push('; ' + rest.slice(0, MAX_GCODE_LINE_LENGTH - 2));
+          rest = rest.slice(MAX_GCODE_LINE_LENGTH - 2);
+        }
+        if (!rest) continue;
+        const separator = current.length > 2 ? ' ' : '';
+        if (current.length + separator.length + rest.length > MAX_GCODE_LINE_LENGTH) {
+          out.push(current);
+          current = '; ' + rest;
+        } else {
+          current += separator + rest;
+        }
+      }
+      if (current.length > 2) out.push(current);
+    });
+    return out.join('\n');
+  }
+
   /* Vorschub-Modus auf ein fertiges Programm anwenden (Maschinendaten).
    * Letzter gemeinsamer Schritt aller G-Code-Quellen (autoGen() hier und
-   * program() in app.js) — deshalb sitzt das Wasserzeichen hier. */
+   * program() in app.js) — hier kommen auch Wasserzeichen und Zeilenlimit dazu. */
   function applyFeedMode(text) {
-    return watermark(jobHeader(applyExtPower(applyRelay(state.cfg.feedMode === 'g93' ? toInverseTime(text) : text))));
+    return limitGcodeLineLength(watermark(jobHeader(applyExtPower(applyRelay(state.cfg.feedMode === 'g93' ? toInverseTime(text) : text)))));
   }
   /* Auftragskopf in JEDEM Programm: Projekt, Teil/Segment, Seite, Maschine,
    * Blocklage zum Portal (Abstand oder mittig). */
@@ -1155,7 +1213,7 @@
   }
 
   // ---- Registry ----
-  Object.assign(App, { applyFeedMode, applyPauseReheat, applyPreheat, applyRelay, autoGen, relayCmds, blockHGcode, calibGcode, contourCutter, genOne, guillotineGcode });
+  Object.assign(App, { applyFeedMode, applyPauseReheat, applyPreheat, applyRelay, autoGen, relayCmds, blockHGcode, calibGcode, contourCutter, genOne, guillotineGcode, limitGcodeLineLength, MAX_GCODE_LINE_LENGTH });
   Object.assign(App, { heatNote, negGcode, regenGcode, sparOnlyProgram, sparPocketLines, toInverseTime, watermark });
   if (App.dxfProjection) App.dxfGcode = dxfGcode;
 })();
