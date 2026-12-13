@@ -299,10 +299,10 @@
       const end = loop[loop.length - 1].p; let bi = 0, rev = false, bd = Infinity;
       segs.forEach((s, i) => { const a = d2(s[0].p, end), b = d2(s[s.length - 1].p, end); if (a < bd) { bd = a; bi = i; rev = false; } if (b < bd) { bd = b; bi = i; rev = true; } });
       const s = segs.splice(bi, 1)[0]; if (rev) flip(s);
-      loop[loop.length - 1].n2 = s[0].n;
+      const J = loop[loop.length - 1]; J.n2 = s[0].n; J.tin = J.t; J.tout = s[0].t;
       loop.push(...s.slice(1));
     }
-    if (loop.length > 2 && d2(loop[0].p, loop[loop.length - 1].p) < 1e-12) { loop[0].n2 = loop[loop.length - 1].n; loop.pop(); }
+    if (loop.length > 2 && d2(loop[0].p, loop[loop.length - 1].p) < 1e-12) { const Z = loop.pop(); loop[0].n2 = Z.n; loop[0].tin = Z.t; loop[0].tout = loop[0].t; }
     // Tangentialrichtung: d = n × Kantentangente, Vorzeichen zur Lücke hin (Stirnflächennormale);
     // an einer Ecke zwischen zwei nicht tangentialen Seitenflächen entlang ihrer gemeinsamen Kante
     const m = loop.length;
@@ -313,9 +313,11 @@
       if (V3d(d, nEnd) < 0) d = d.map(x => -x);
       if (!(V3d(d, nEnd) > 0.02)) d = nEnd.slice();   // Seitenfläche parallel zur Stirnfläche: senkrecht weiter
       q.d = d;
+      q.corner = !!(q.tin && q.tout && V3d(q.tin, q.tout) < COS_CORNER);   // Ecke im Rand (z. B. stumpfe Endleiste)
     }
     return loop;
   }
+  const COS_CORNER = Math.cos(20 * Math.PI / 180);
   // geschlossene Punktfolge auf N Punkte gleicher Bogenlänge (Richtungen mitinterpoliert)
   function resampleLoop(L, N) {
     const m = L.length, c = new Float64Array(m + 1);
@@ -337,39 +339,185 @@
     for (let it = 0; it < 80; it++) for (let i = 0; i < N; i++) { const a = P[(i - 1 + N) % N], b = P[(i + 1) % N]; for (let k = 0; k < 3; k++) P[i][k] = (6 * Q[i][k] - a[k] - b[k]) / 4; }
     return P;
   }
+  // Bogenlänge einer geschlossenen Punktfolge (c[i] bis Punkt i, c[m] = Umfang)
+  function arcOf(L) { const m = L.length, c = new Float64Array(m + 1); for (let i = 1; i <= m; i++) { const v = V3s(L[i % m].p, L[i - 1].p); c[i] = c[i - 1] + Math.sqrt(V3d(v, v)); } return c; }
+  // Punkt + Fortsetzungsrichtung bei Bogenlänge s (zyklisch); genau auf einem Stützpunkt dieser selbst (q: Ecke, Tangenten)
+  function atArc(L, c, s) {
+    const m = L.length, tot = c[m]; s = ((s % tot) + tot) % tot;
+    let lo = 0, hi = m; while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (c[mid] <= s) lo = mid; else hi = mid; }
+    const a = L[lo], b = L[(lo + 1) % m], f = c[lo + 1] > c[lo] ? (s - c[lo]) / (c[lo + 1] - c[lo]) : 0;
+    if (f < 1e-9) return { p: a.p.slice(), d: a.d.slice(), q: a };
+    if (f > 1 - 1e-9) return { p: b.p.slice(), d: b.d.slice(), q: b };
+    return { p: a.p.map((x, k) => x + (b.p[k] - x) * f), d: V3n(a.d.map((x, k) => x + (b.d[k] - x) * f)) };
+  }
+  // Umlaufsinn einer Randfolge umkehren (Tangenten mitdrehen, ein/aus tauschen)
+  const negV = v => v && v.map(x => -x);
+  function revLoop(L) { return L.slice().reverse().map(q => Object.assign({}, q, { t: negV(q.t), tin: negV(q.tout), tout: negV(q.tin) })); }
+  // Werte aller n kubischen B-Spline-Basisfunktionen zum Knotenvektor U (Länge n + 4) bei t (Cox-de Boor)
+  function basis3(U, t, n) {
+    let N = new Float64Array(n + 3);
+    for (let i = 0; i < n + 3; i++) N[i] = U[i] <= t && t < U[i + 1] ? 1 : 0;
+    for (let p = 1; p <= 3; p++) {
+      const M = new Float64Array(n + 3 - p);
+      for (let i = 0; i < M.length; i++) { const d1 = U[i + p] - U[i], d2 = U[i + p + 1] - U[i + 1]; M[i] = (d1 > 0 ? (t - U[i]) / d1 * N[i] : 0) + (d2 > 0 ? (U[i + p + 1] - t) / d2 * N[i + 1] : 0); }
+      N = M;
+    }
+    return N;
+  }
+  // Kubischer Abschnitt durch Q[0..k] (Knoten 0..k, Enden geklemmt), Ableitungen D0/Dk (nach dem Knotenparameter) an den
+  // Enden vorgegeben → Pole P0 … P(k+1); P(k+2) = Q[k] ist der erste Pol des nächsten Abschnitts.
+  function segPoles(Q, D0, Dk) {
+    const k = Q.length - 1, P = new Array(k + 3);
+    P[0] = Q[0]; P[1] = Q[0].map((x, j) => x + D0[j] / 3); P[k + 1] = Q[k].map((x, j) => x - Dk[j] / 3); P[k + 2] = Q[k];
+    if (k >= 2) {
+      const U = [0, 0, 0, 0]; for (let i = 1; i < k; i++) U.push(i); U.push(k, k, k, k);
+      const n = k - 1, a = new Float64Array(n), b = new Float64Array(n), c = new Float64Array(n), R = [];
+      for (let r = 0; r < n; r++) {   // Gleichung bei t = r + 1: Pole r+1 … r+3, Unbekannte P2 … Pk (Spalte m − 2)
+        const t = r + 1, Nb = basis3(U, t, k + 3), rhs = Q[t].slice();
+        for (let m = t; m <= t + 2; m++) {
+          const w = Nb[m]; if (!w) continue;
+          if (m >= 2 && m <= k) { const col = m - 2; if (col === r - 1) a[r] = w; else if (col === r) b[r] = w; else c[r] = w; }
+          else for (let j = 0; j < 3; j++) rhs[j] -= w * P[m][j];
+        }
+        R.push(rhs);
+      }
+      for (let r = 1; r < n; r++) { const f = a[r] / b[r - 1]; b[r] -= f * c[r - 1]; for (let j = 0; j < 3; j++) R[r][j] -= f * R[r - 1][j]; }
+      const X = new Array(n); X[n - 1] = R[n - 1].map(x => x / b[n - 1]);
+      for (let r = n - 2; r >= 0; r--) X[r] = R[r].map((x, j) => (x - c[r] * X[r + 1][j]) / b[r]);
+      for (let m = 2; m <= k; m++) P[m] = X[m - 2];
+    }
+    return P.slice(0, k + 2);
+  }
   // Lücke zwischen Stirnfläche fa (Form sa, Normale nA zur Lücke) und fb (sb, nB) füllen. Die Füllfläche ist in
   // Längsrichtung kubisch (Bézier): ihre inneren Kontrollpunkte liegen in Verlängerung der Seitenflächen → tangentialer
   // Anschluss an beiden Rändern. tension = Länge der Tangenten in Vielfachen des Abstands. mode 'solid' | 'face'.
-  function gapFill(sa, fa, nA, sb, fb, nB, opt) {
-    opt = opt || {}; const N = Math.max(24, Math.min(400, opt.n || 160)), tension = opt.tension > 0 ? opt.tension : 0.35;
-    let A = resampleLoop(rimSamples(sa, fa, nA, N * 6), N), B = resampleLoop(rimSamples(sb, fb, nB, N * 6), N);
+  // Ränder mit Ecken (stumpfe Endleiste …): Ecken sind Knoten der Vielfachheit 3 (Fläche dort nur stetig, Rand läuft genau
+  // durch die Ecke, Tangente je Seite aus der Kante), dazwischen glatt interpoliert — sonst schwingt die glatte Randkurve an
+  // der Ecke über (Zehntel mm), und die Naht zu den Seitenflächen zeichnet sich ab. Punktzahl verdoppelt sich, bis der
+  // Füllrand höchstens GAP_DEV von der echten Kante abweicht.
+  const GAP_DEV = 0.005;
+  function gapSurface(sa, fa, nA, sb, fb, nB, N, tension) {
+    let LA = rimSamples(sa, fa, nA, N * 6), LB = rimSamples(sb, fb, nB, N * 6);
+    let A = resampleLoop(LA, N), B = resampleLoop(LB, N);
     const cA = centroid(A), cB = centroid(B), axis = V3n(V3s(cB, cA)), dist = Math.sqrt(V3d(V3s(cB, cA), V3s(cB, cA)));
     if (!(dist > 1e-9)) throw new Error(Ti('Die beiden Flächen liegen aufeinander.'));
-    if (areaAbout(A, axis) < 0) A.reverse();
-    if (areaAbout(B, axis) < 0) B.reverse();
+    if (areaAbout(A, axis) < 0) { LA = revLoop(LA); A = resampleLoop(LA, N); }
+    if (areaAbout(B, axis) < 0) { LB = revLoop(LB); B = resampleLoop(LB, N); }
     // Startversatz von B: kleinste Abstandssumme der auf die Mitten bezogenen Punkte
     let best = 0, bc = Infinity;
     for (let s = 0; s < N; s++) { let c = 0; for (let i = 0; i < N; i += 2) { const a = V3s(A[i].p, cA), b = V3s(B[(i + s) % N].p, cB), v = V3s(a, b); c += V3d(v, v); } if (c < bc) { bc = c; best = s; } }
-    B = B.slice(best).concat(B.slice(0, best));
-    const h = tension * dist;
-    const rows = [A.map(q => q.p), A.map(q => q.p.map((x, k) => x + q.d[k] * h)), B.map(q => q.p.map((x, k) => x + q.d[k] * h)), B.map(q => q.p)].map(periodicPoles);
-    const poles = new oc.NCollection_Array2_gp_Pnt(1, N, 1, 4);
-    for (let i = 0; i < N; i++) for (let r = 0; r < 4; r++) { const p = pnt(rows[r][(i + N - 1) % N]); poles.SetValue(i + 1, r + 1, p); p.delete(); }
-    const uk = new oc.NCollection_Array1_double(1, N + 1), um = new oc.NCollection_Array1_int(1, N + 1);
-    for (let i = 1; i <= N + 1; i++) { uk.SetValue(i, i - 1); um.SetValue(i, 1); }
+    const h = tension * dist, cAr = arcOf(LA), cBr = arcOf(LB), lenA = cAr[LA.length], lenB = cBr[LB.length], sB0 = best * lenB / N;
+    const fr = (s, s0, len) => { const t = (s - s0) / len; return t - Math.floor(t); };
+    const cornA = [], cornB = [];
+    LA.forEach((q, i) => { if (q.corner) cornA.push(fr(cAr[i], 0, lenA)); });
+    LB.forEach((q, i) => { if (q.corner) cornB.push(fr(cBr[i], sB0, lenB)); });
+    if (!cornA.length && !cornB.length) {   // glatte Ränder: eine periodische Fläche mit gleichmäßigen Knoten
+      B = B.slice(best).concat(B.slice(0, best));
+      const rows = [A.map(q => q.p), A.map(q => q.p.map((x, k) => x + q.d[k] * h)), B.map(q => q.p.map((x, k) => x + q.d[k] * h)), B.map(q => q.p)].map(periodicPoles);
+      const poles = new oc.NCollection_Array2_gp_Pnt(1, N, 1, 4);
+      for (let i = 0; i < N; i++) for (let r = 0; r < 4; r++) { const p = pnt(rows[r][(i + N - 1) % N]); poles.SetValue(i + 1, r + 1, p); p.delete(); }
+      const uk = new oc.NCollection_Array1_double(1, N + 1), um = new oc.NCollection_Array1_int(1, N + 1);
+      for (let i = 1; i <= N + 1; i++) { uk.SetValue(i, i - 1); um.SetValue(i, 1); }
+      const vk = new oc.NCollection_Array1_double(1, 2), vm = new oc.NCollection_Array1_int(1, 2);
+      vk.SetValue(1, 0); vk.SetValue(2, 1); vm.SetValue(1, 4); vm.SetValue(2, 4);
+      const surf = new oc.Geom_BSplineSurface(poles, uk, vk, um, vm, 3, 3, true, false);
+      // Verschiebung der Pole gegenüber den Knoten prüfen (Punkt bei u = 0 muss A[0] sein)
+      const p0 = xyz(surf.Value(0, 0)), dev0 = Math.sqrt(V3d(V3s(p0, A[0].p), V3s(p0, A[0].p)));
+      // größte Abweichung des Füllrands von den echten Kanten (Mitte zwischen den Stützpunkten, Bezug: dichte Randfolge)
+      let dev = 0;
+      for (const [L, c, len, s0, v] of [[LA, cAr, lenA, 0, 0], [LB, cBr, lenB, sB0, 1]]) for (let i = 0; i < N; i++) {
+        const q = xyz(surf.Value(i + 0.5, v)), t = atArc(L, c, s0 + len * (i + 0.5) / N).p;
+        dev = Math.max(dev, Math.sqrt(V3d(V3s(q, t), V3s(q, t))));
+      }
+      return { surf, dev, dev0, N, dist, corners: 0 };
+    }
+    // Bruchstellen: Ecken beider Ränder (Anteil am Umfang ab dem jeweiligen Start), nahe Ecken von A und B gepaart;
+    // eine Ecke ohne Gegenstück bekommt ihre Stelle auf dem anderen Rand linear zwischen den Paaren
+    const cd = (x, y) => { const d = Math.abs(x - y) % 1; return Math.min(d, 1 - d); };
+    const brk = [], usedB = new Set();
+    for (const ta of cornA) {
+      let bj = -1, bd = 0.05; cornB.forEach((tb, j) => { if (!usedB.has(j) && cd(ta, tb) < bd) { bd = cd(ta, tb); bj = j; } });
+      if (bj >= 0) { usedB.add(bj); brk.push([ta, cornB[bj]]); } else brk.push([ta, null]);
+    }
+    cornB.forEach((tb, j) => { if (!usedB.has(j)) brk.push([null, tb]); });
+    const paired = brk.filter(p => p[0] != null && p[1] != null);
+    const mapC = (t, ia, ib) => {
+      const S = paired.map(p => [p[ia], p[ib]]).sort((p, q) => p[0] - q[0]);
+      if (!S.length) return t;
+      if (S.length === 1) { const y = t + S[0][1] - S[0][0]; return y - Math.floor(y); }
+      let i = S.length - 1; for (let j = 0; j < S.length; j++) if (S[j][0] <= t) i = j;
+      const a = S[i], b = S[(i + 1) % S.length];
+      let dx = b[0] - a[0], dy = b[1] - a[1], ex = t - a[0]; if (dx <= 0) dx += 1; if (dy <= 0) dy += 1; if (ex < 0) ex += 1;
+      const y = a[1] + dy * ex / dx; return y - Math.floor(y);
+    };
+    for (const p of brk) { if (p[0] == null) p[0] = mapC(p[1], 1, 0); if (p[1] == null) p[1] = mapC(p[0], 0, 1); }
+    brk.sort((p, q) => p[0] - q[0]);
+    // auf B in gleicher Reihenfolge (sonst Bruchstelle verwerfen), keine doppelten
+    const br = [];
+    for (const p of brk) {
+      if (!br.length) { br.push(p); continue; }
+      const f = br[0], l = br[br.length - 1], ub = x => { const y = x - f[1]; return y - Math.floor(y); };
+      if (p[0] - l[0] > 1e-6 && ub(p[1]) > ub(l[1]) + 1e-6 && 1 - (p[0] - f[0]) > 1e-6) br.push(p);
+    }
+    const nb = br.length, seg = [];
+    for (let j = 0; j < nb; j++) {
+      const p = br[j], q = br[(j + 1) % nb];
+      let dA = q[0] - p[0], dB = q[1] - p[1]; if (dA <= 1e-9) dA += 1; if (dB <= 1e-9) dB += 1;
+      seg.push({ a0: p[0], b0: p[1], dA, dB, k: Math.max(2, Math.ceil(N * Math.max(dA, dB))) });
+    }
+    // Zeilen (Rand A, A verlängert, B verlängert, Rand B) je Abschnitt abtasten und in Pole umrechnen
+    const rowsP = [[], [], [], []], uKn = [0], uMu = [4];
+    let Ntot = 0;
+    const unitT = (L, c, s, ds) => V3n(V3s(atArc(L, c, s + ds).p, atArc(L, c, s - ds).p));
+    for (let j = 0; j < nb; j++) {
+      const g = seg[j], k = g.k, SA = [], SB = [];
+      for (let i = 0; i <= k; i++) { SA.push(atArc(LA, cAr, (g.a0 + g.dA * i / k) * lenA)); SB.push(atArc(LB, cBr, sB0 + (g.b0 + g.dB * i / k) * lenB)); }
+      const stA = g.dA * lenA / k, stB = g.dB * lenB / k;
+      // Randtangenten: an einer Ecke die der jeweiligen Kante, sonst mittig aus der dichten Randfolge
+      const rimD = (S, L, c, s0, st, end) => {
+        const P = S[end ? k : 0], q = P.q, s = s0 + (end ? k : 0) * st;
+        const u = q && q.corner ? (end ? q.tin : q.tout) : unitT(L, c, s, st * 0.25);
+        return u.map(x => x * st);
+      };
+      const fd0 = Q => Q[0].map((x, i) => (-3 * x + 4 * Q[1][i] - Q[2][i]) / 2), fdK = Q => Q[k].map((x, i) => (3 * x - 4 * Q[k - 1][i] + Q[k - 2][i]) / 2);
+      const QA = SA.map(o => o.p), QB = SB.map(o => o.p), QA1 = SA.map(o => o.p.map((x, i) => x + o.d[i] * h)), QB1 = SB.map(o => o.p.map((x, i) => x + o.d[i] * h));
+      const sA0 = g.a0 * lenA, sBs = sB0 + g.b0 * lenB;
+      const segs4 = [
+        segPoles(QA, rimD(SA, LA, cAr, sA0, stA, false), rimD(SA, LA, cAr, sA0, stA, true)),
+        segPoles(QA1, fd0(QA1), fdK(QA1)),
+        segPoles(QB1, fd0(QB1), fdK(QB1)),
+        segPoles(QB, rimD(SB, LB, cBr, sBs, stB, false), rimD(SB, LB, cBr, sBs, stB, true))];
+      for (let r = 0; r < 4; r++) rowsP[r].push(...segs4[r]);
+      for (let i = 1; i <= k; i++) { uKn.push(Ntot + i); uMu.push(i < k ? 1 : (j < nb - 1 ? 3 : 4)); }
+      Ntot += k;
+      g.SA = SA; g.SB = SB;
+    }
+    for (let r = 0; r < 4; r++) rowsP[r].push(rowsP[r][0]);   // geschlossen: letzter Pol = erster
+    const NP = rowsP[0].length, poles = new oc.NCollection_Array2_gp_Pnt(1, NP, 1, 4);
+    for (let i = 0; i < NP; i++) for (let r = 0; r < 4; r++) { const p = pnt(rowsP[r][i]); poles.SetValue(i + 1, r + 1, p); p.delete(); }
+    const uk = new oc.NCollection_Array1_double(1, uKn.length), um = new oc.NCollection_Array1_int(1, uKn.length);
+    uKn.forEach((x, i) => { uk.SetValue(i + 1, x); um.SetValue(i + 1, uMu[i]); });
     const vk = new oc.NCollection_Array1_double(1, 2), vm = new oc.NCollection_Array1_int(1, 2);
     vk.SetValue(1, 0); vk.SetValue(2, 1); vm.SetValue(1, 4); vm.SetValue(2, 4);
-    const surf = new oc.Geom_BSplineSurface(poles, uk, vk, um, vm, 3, 3, true, false);
-    // Verschiebung der Pole gegenüber den Knoten prüfen (Punkt bei u = 0 muss A[0] sein)
-    const p0 = xyz(surf.Value(0, 0)), dev0 = Math.sqrt(V3d(V3s(p0, A[0].p), V3s(p0, A[0].p)));
-    const mkF = new oc.BRepBuilderAPI_MakeFace(surf, 1e-6), face = done(mkF, 'Füllfläche'); mkF.delete();
-    // größte Abweichung des Füllrands von den echten Kanten (zwischen den Stützpunkten)
-    let dev = 0;
-    for (const [L, v] of [[A, 0], [B, 1]]) for (let i = 0; i < N; i++) {
-      const q = xyz(surf.Value(i + 0.5, v)), a = L[i].p, b = L[(i + 1) % N].p, mid = a.map((x, k) => (x + b[k]) / 2);
-      dev = Math.max(dev, Math.sqrt(V3d(V3s(q, mid), V3s(q, mid))));
+    const surf = new oc.Geom_BSplineSurface(poles, uk, vk, um, vm, 3, 3, false, false);
+    const p0 = xyz(surf.Value(0, 0)), r0 = seg[0].SA[0].p, dev0 = Math.sqrt(V3d(V3s(p0, r0), V3s(p0, r0)));
+    let dev = 0, u0 = 0;
+    for (const g of seg) {
+      for (let i = 0; i < g.k; i++) for (const [L, c, len, s0, v, a, d] of [[LA, cAr, lenA, 0, 0, g.a0, g.dA], [LB, cBr, lenB, sB0, 1, g.b0, g.dB]]) {
+        const q = xyz(surf.Value(u0 + i + 0.5, v)), t = atArc(L, c, s0 + (a + d * (i + 0.5) / g.k) * len).p;
+        dev = Math.max(dev, Math.sqrt(V3d(V3s(q, t), V3s(q, t))));
+      }
+      u0 += g.k;
     }
-    const info = { dev, dev0, N, tension, dist };
+    return { surf, dev, dev0, N: Ntot, dist, corners: nb };
+  }
+  function gapFill(sa, fa, nA, sb, fb, nB, opt) {
+    opt = opt || {}; const tension = opt.tension > 0 ? opt.tension : 0.35;
+    let N = Math.max(24, Math.min(400, opt.n || 160)), G = null;
+    for (;;) { G = gapSurface(sa, fa, nA, sb, fb, nB, N, tension); if (G.dev <= GAP_DEV || N >= 1280 || opt.n) break; N *= 2; }
+    const { surf, dev, dev0, dist } = G;
+    const mkF = new oc.BRepBuilderAPI_MakeFace(surf, 1e-6), face = done(mkF, 'Füllfläche'); mkF.delete();
+    const info = { dev, dev0, N: G.N, corners: G.corners, tension, dist };
     if (opt.mode === 'face') return { shape: face, info };
     // Volumen: Seitenflächen beider Körper ohne die Stirnflächen + Füllfläche vernähen
     const tol = Math.max(1e-4, dev * 3, dist * 1e-6), sew = new oc.BRepBuilderAPI_Sewing(tol, true, true, true, false);

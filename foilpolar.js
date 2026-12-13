@@ -81,6 +81,7 @@
         if (j.visc === false) o.visc = false;
         if (j.points) o.points = j.points;                   // Einzelpunkte (Profiloptimierung)
         if (j.iter > 0) o.iter = j.iter;
+        if (Array.isArray(j.trip)) o.trip = j.trip;          // erzwungener Umschlag [oben, unten]
         return o;
       }) });
   }

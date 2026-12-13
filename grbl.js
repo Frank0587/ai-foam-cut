@@ -59,26 +59,68 @@
     async connect(baud) {
       if (!('serial' in navigator))
         throw new Error(T('Web Serial nicht verfügbar. Bitte Chrome oder Edge verwenden (nicht Firefox/Safari).'));
-      this.port = await navigator.serial.requestPort();
-      await this.port.open({ baudRate: baud });
+      let port;
+      try { port = await navigator.serial.requestPort(); }
+      catch (e) { throw new Error(e && e.name === 'NotFoundError' ? T('Kein Anschluss gewählt.') : (e && e.message || String(e))); }
+      try { await port.open({ baudRate: baud }); }
+      catch (e) {
+        // InvalidStateError = dieser Anschluss ist in DIESER Seite schon offen
+        // (z. B. im Reiter „Maschine“ und „Fräse“ gleichzeitig). Sonst meist
+        // „Failed to open serial port“: ein anderes Programm hält ihn (Candle,
+        // UGS, LaserGRBL, Arduino-IDE …) oder es ist ein Bluetooth-Anschluss.
+        const already = e && e.name === 'InvalidStateError';
+        throw new Error((already
+          ? T('Dieser Anschluss ist in AI Foam Cut schon geöffnet (Reiter „Maschine“ oder „Fräse“) — dort erst trennen.')
+          : T('Anschluss lässt sich nicht öffnen. Ist er in einem anderen Programm offen (Candle, UGS, LaserGRBL, Arduino-IDE …) oder ist es ein Bluetooth-Anschluss? Anderes Programm schließen bzw. den USB-Anschluss der Steuerung wählen.'))
+          + (e && e.message ? ' (' + e.message + ')' : ''));
+      }
+      this.port = port;
       this.writer = this.port.writable.getWriter();
-      this.reader = this.port.readable.getReader();
       // Zustand aus einer früheren Sitzung verwerfen — sonst startet die neue
       // Verbindung mit halben Zeilen im Puffer und verschobener ok-Zuordnung.
       this.buf = ''; this.streaming = false; this.paused = false;
-      this.lastState = ''; this.lastPins = '';
+      this.lastState = ''; this.lastPins = ''; this.banner = '';
       this.flushPending('error:disconnected');
       this.connected = true;
       this._readLoop();
-      // GRBL-Reset abwarten, Puffer verwerfen
-      await new Promise(r => setTimeout(r, 1500));
-      this.buf = ''; this.flushPending('error:disconnected');
+      // Bereitschaft abwarten statt einer festen Pause. Boards mit Arduino
+      // (Genmitsu 3018/PROVer, Mega 5X …) starten beim Öffnen des Ports neu; je
+      // nach Bootloader meldet sich GRBL erst nach 1,5–2,5 s. Alles vorher
+      // Gesendete geht verloren — bisher das $$ nach dem Verbinden: dessen ok kam
+      // nie, die ok-Zuordnung war dauerhaft um eins verschoben und Nullpunkt-
+      // fahrt, Taster, $$-Fenster und Programmlauf warteten ewig. 32-Bit-Boards
+      // (grblHAL) starten nicht neu: sie antworten auf '?' mit einem Status.
+      const how = await this._waitReady(6000);
+      if (!this.connected) throw new Error(T('Verbindung beim Aufbau getrennt.'));
+      this.flushPending('error:disconnected');
       this._pollTimer = setInterval(() => this.rt('?'), STATUS_POLL_MS);
       // Overrides auf 100 % — die Steuerung kann aus einer früheren Sitzung noch
       // einen anderen Wert halten (grblHAL wird beim Verbinden nicht zurückgesetzt).
       this.ov = { f: 100, s: 100 }; this._ovT = performance.now();
       await this.rt(0x90); await this.rt(0x99);
-      this.onConsole(T('Verbunden (') + fw().name + ').', 'sys');
+      const name = this.banner ? this.banner.replace(/\s*\[.*$/, '') : (this.label || fw().name);
+      this.onConsole(T('Verbunden (') + name + ').', 'sys');
+      if (!how) this.onConsole(T('Keine Antwort von der Steuerung. Prüfen: richtiger Anschluss (USB, nicht Bluetooth)? Baudrate (Genmitsu 3018 / Arduino-GRBL: 115200)? Steuerung eingeschaltet und nicht in einem anderen Programm verbunden?'), 'err');
+    }
+
+    // Wartet, bis die Steuerung sich meldet: Begrüßung „Grbl …“ nach dem Reset
+    // beim Öffnen ('banner') oder Antwort auf '?' ('status'); '' = nichts kam.
+    // '?' erst ab 1,5 s — vorher landete es bei einem Arduino im Bootloader.
+    _waitReady(maxMs) {
+      return new Promise(resolve => {
+        const t0 = performance.now();
+        let timer = null;
+        const done = how => { clearTimeout(timer); if (this._onReady === done) this._onReady = null; resolve(how); };
+        this._onReady = done;
+        const tick = () => {
+          const dt = performance.now() - t0;
+          if (!this.connected) return done('');
+          if (dt >= maxMs) return done('');
+          if (dt >= 1500) this.rt('?');
+          timer = setTimeout(tick, dt >= 1500 ? 300 : 100);
+        };
+        timer = setTimeout(tick, 100);
+      });
     }
 
     async disconnect() {
@@ -101,25 +143,56 @@
 
     async _readLoop() {
       const dec = new TextDecoder();
-      try {
-        while (this.connected) {
-          const { value, done } = await this.reader.read();
-          if (done) break;
-          this.buf += dec.decode(value, { stream: true });
-          let idx;
-          while ((idx = this.buf.indexOf('\n')) >= 0) {
-            const line = this.buf.slice(0, idx).trim();
-            this.buf = this.buf.slice(idx + 1);
-            if (line) this._dispatch(line);
+      let errN = 0, errT = 0;
+      // Web Serial: ein Leitungsfehler (Framing/Parity/Break/Overrun — z. B. beim
+      // Reset eines Arduino-Boards oder bei falscher Baudrate) beendet nur den
+      // aktuellen Lesestrom; port.readable liefert danach einen neuen. Bisher
+      // endete hier das Lesen für immer und die Steuerung schien stumm.
+      // Fatal (Kabel gezogen): port.readable wird null.
+      while (this.connected && this.port && this.port.readable) {
+        try { this.reader = this.port.readable.getReader(); } catch (e) { break; }
+        let closed = false;
+        try {
+          for (;;) {
+            const { value, done } = await this.reader.read();
+            if (done) { closed = true; break; }     // reader.cancel() beim Trennen
+            this.buf += dec.decode(value, { stream: true });
+            let idx;
+            while ((idx = this.buf.indexOf('\n')) >= 0) {
+              const line = this.buf.slice(0, idx).trim();
+              this.buf = this.buf.slice(idx + 1);
+              if (line) this._dispatch(line);
+            }
           }
-        }
-      } catch (e) {
-        if (this.connected) this.onConsole(T('Lesefehler: ') + e.message, 'err');
+        } catch (e) {
+          if (this.connected) {
+            const now = performance.now();
+            if (now - errT > 2000) errN = 0;
+            errT = now;
+            if (++errN <= 3) this.onConsole(T('Lesefehler: ') + (e && e.message || e)
+              + (errN === 3 ? T(' — wiederholt: Baudrate prüfen (Genmitsu 3018 / Arduino-GRBL: 115200).') : ''), 'err');
+          }
+        } finally { try { this.reader.releaseLock(); } catch (e) {} }
+        if (closed) break;
       }
+      if (this.connected && !(this.port && this.port.readable))
+        this.onConsole(T('Verbindung zur Steuerung verloren (USB getrennt?). Bitte trennen und neu verbinden.'), 'err');
     }
 
     _dispatch(line) {
+      // Begrüßung = die Steuerung ist (neu) gestartet: „Grbl 1.1f ['$' for help]“,
+      // „GrblHAL 1.1f …“. Nach einem Reset, den wir nicht selbst per Ctrl-X
+      // ausgelöst haben (Arduino-Reset beim Öffnen, Reset-Taste, Spannungseinbruch),
+      // kommt für Wartendes nie mehr ein ok — sonst verschöbe sich die Zuordnung.
+      if (/^Grbl(HAL)?\s+\d/i.test(line)) {
+        this.banner = line;
+        if (!(this._srT && performance.now() - this._srT < 1000)) this.flushPending('error:reset');
+        if (this._onReady) this._onReady('banner');
+        this.onConsole('<< ' + line);
+        return;
+      }
       if (line.startsWith('<') && line.endsWith('>')) {
+        if (this._onReady) this._onReady('status');
         this.onStatus(this._parseStatus(line));
       } else if (line === 'ok') {
         const p = this.pending.shift(); if (p) p('ok');
@@ -157,6 +230,7 @@
 
     async rt(byteOrChar) {            // Echtzeit-Byte, keine ok-Quittung
       if (!this.connected) return;
+      if (byteOrChar === 0x18) this._srT = performance.now();   // eigener Soft-Reset (siehe _dispatch)
       const data = typeof byteOrChar === 'string'
         ? new TextEncoder().encode(byteOrChar)
         : new Uint8Array([byteOrChar]);

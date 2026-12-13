@@ -19,7 +19,7 @@ die hier aufgefuehrten Lizenzen gelten ausschliesslich fuer die jeweils genannte
 | 6 | occt-import-js / Open CASCADE Technology (`occt-import-js.js`, `occt_wasm.js`) | 0.0.23 (OCCT 7.x) | LGPL-2.1 | alle Ausgaben (STEP-Import im Reiter „3D-Modell“) |
 | 7 | replicad-opencascadejs / Open CASCADE Technology (`occad_lib.js`, `occad_wasm.js`) | siehe Abschnitt 7 | LGPL-2.1 | alle Ausgaben (CAD-Volumen im Reiter „3D-Bearbeitung“) |
 | 8 | NeuralFoil, AeroSandbox (JS-Portierung in `neuralfoil.js`, `neuralfoil_data.js`) | | MIT | alle Ausgaben (Profilpolaren) |
-| 9 | XFOIL (`XFOIL/xfoil.exe`) | 6.99 | GPL | Windows-Ausgaben (Profilpolaren) |
+| 9 | XFOIL (`XFOIL/xfoil.exe`) | 6.99 | GPL-2.0-or-later | Windows-Ausgaben (Profilpolaren) |
 | 10 | FlightGear-Segler LS4, ASK 21, Ka 6 CR, Arcus, DG-300 (`fsim_ls4.js`, `fsim_ask21.js`, `fsim_ka6.js`, `fsim_arcus.js`, `fsim_dg300.js`) | FGAddon trunk, Stand 2026-11 | GPL-2.0-or-later | alle Ausgaben (Reiter „Flugsimulator“) |
 
 ---
@@ -881,10 +881,13 @@ SOFTWARE.
 
 ---
 
-## 9. XFOIL 6.99 — GNU General Public License
+## 9. XFOIL 6.99 — GNU General Public License 2.0 or later
 
-Copyright (C) Mark Drela, Harold Youngren. Unverändertes Programm, läuft als
-eigener Prozess. Quellcode: https://web.mit.edu/drela/Public/web/xfoil/
+Copyright (C) 2000 Mark Drela, Harold Youngren. Unverändertes Programm, läuft als eigener Prozess und
+kommt ohne jede Gewährleistung. Es steht unter der GNU General Public License, Version 2 oder (nach Wahl)
+jeder späteren Version. Die `xfoil.exe` steckt in den Windows-Ausgaben, der Quellcode der Version 6.99 liegt als
+`XFOIL/xfoil6.99.tgz` im Repo (unverändert von https://web.mit.edu/drela/Public/web/xfoil/xfoil6.99.tgz).
+Lizenztext: https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
 
 ---
 

@@ -1155,7 +1155,7 @@
       <div class="view" id="rproView">
         <div class="wing-pane" style="position:absolute;inset:0;border:0">
           <span class="pane-label">Rumpf — Umrisse und Spanten (nach DevFus)</span>
-          <div class="simlegend" id="rproInfo" style="left:10px;right:auto;top:10px;max-width:440px;z-index:3">Kein Rumpf.</div>
+          <div class="simlegend" id="rproInfo" style="left:10px;right:auto;top:10px;max-width:min(440px, calc(100% - 140px));z-index:3">Kein Rumpf.</div>
           <canvas id="cRpro" style="position:absolute;inset:0;width:100%;height:100%"></canvas>
           <div class="simlegend" id="rproCutPanel" style="left:10px;right:auto;top:auto;bottom:46px;max-width:300px;pointer-events:auto;z-index:4;display:none"></div>
           <input type="file" id="fileRproImg" accept="image/*" style="display:none">
@@ -1870,7 +1870,7 @@
   </div>
   <div class="body"><canvas id="cSeg3d"></canvas></div>
 </div>
-<script src="i18n.js?v=20261127tm2"></script>
+<script src="i18n.js?v=20261213cd0a"></script>
 <script src="theme.js?v=20261017c"></script>
 <script src="safety.js?v=20261022tr2"></script>
 <script src="airfoil.js?v=20261010despike"></script>
@@ -1887,7 +1887,7 @@
 <script src="hotwire_gcode.js?v=20261127ktv6"></script>
 <script src="sweeprot.js?v=20261126swmin"></script>
 <script src="earcut.js?v=20261004gerade2"></script>
-<script src="grbl.js?v=20261107tbl"></script>
+<script src="grbl.js?v=20261129frcon"></script>
 <script src="viewcube.js?v=20261005home"></script>
 <script src="sim3d.js?v=20261127ktv6"></script>
 <script src="simmodel.js?v=20261004gerade2"></script>
@@ -1900,23 +1900,23 @@
 <script src="cadpdf.js?v=20261023pv2"></script>
 <script src="gcode.js?v=20261127ktv6"></script>
 <script src="spars.js?v=20261114xhk"></script>
-<script src="ribs.js?v=20261114nrib2"></script>
-<script src="dxfshapes.js?v=20261112neil2"></script>
+<script src="ribs.js?v=20261128rib3mf"></script>
+<script src="dxfshapes.js?v=20261112t2"></script>
 <script src="wingimport.js?v=20261010xflm"></script>
-<script src="filesys.js?v=20261126swmin"></script>
-<script src="stlpreview.js?v=20261027mf3"></script>
+<script src="filesys.js?v=20261213f2"></script>
+<script src="stlpreview.js?v=20261128tpl3mf"></script>
 <script src="wingexport.js?v=20261004gerade2"></script>
 <script src="gmfc.js?v=20261101rumpf1"></script>
 <script src="render.js?v=20261126ktv5"></script>
 <script src="measure2d.js?v=20261011dat"></script>
-<script src="sidebar.js?v=20261126bart1"></script>
+<script src="sidebar.js?v=20261213f1"></script>
 <script src="pathpreview.js?v=20261126ktv2"></script>
 <script src="gcodegen.js?v=20261126ktv5"></script>
 <script src="cutpanel.js?v=20261107tbl"></script>
 <script src="stege.js?v=20261121nloop"></script>
 <script src="kernteile.js?v=20261025wn"></script>
 <script src="kernteilung.js?v=20261127ktv6"></script>
-<script src="negholme.js?v=20261112neil2"></script>
+<script src="negholme.js?v=20261112t2"></script>
 <script src="nasenleiste.js?v=20261114nrib2"></script>
 <script src="neglatte.js?v=20261107a"></script>
 <script src="negsweeprot.js?v=20261126swmin"></script>
@@ -1926,7 +1926,7 @@
 <script src="bauanleitung.js?v=20261107c"></script>
 <script src="laminat.js?v=20261107a"></script>
 <script src="drehachse.js?v=20261107hms"></script>
-<script src="stuetzrippen.js?v=20261119wrip6"></script>
+<script src="stuetzrippen.js?v=20261128range2"></script>
 <script src="wurzelrippe.js?v=20261119wrip6"></script>
 <script src="jetiexbus.js?v=20261122exb1"></script>
 <script src="servos.js?v=20261122exb1"></script>
@@ -1937,17 +1937,20 @@
 <script src="ballastbox.js?v=20261127bart10"></script>
 <script src="servorahmen.js?v=20261126srvr3"></script>
 <script src="stlbody.js?v=20261101rumpf1"></script>
-<script src="rumpfpro.js?v=20261101rumpf1"></script>
-<script src="rproSpanten.js?v=20261101rumpf1"></script>
-<script src="rproSchnitte.js?v=20261101rumpf1"></script>
+<script src="rpbase.js?v=20261206col1"></script>
+<script src="rumpfpro.js?v=20261212avl1"></script>
+<script src="rproAntrieb.js?v=20261209scale1"></script>
+<script src="rproDruck.js?v=20261209scale1"></script>
+<script src="rproSpanten.js?v=20261209scale1"></script>
+<script src="rproSchnitte.js?v=20261209scale1"></script>
 <script src="rproForm.js?v=20261101rumpf1"></script>
 <script src="occad_lib.js?v=20261019oc1"></script>
 <script src="occad_wasm.js?v=20261019oc1"></script>
-<script src="meshocc.js?v=20261022tr2"></script>
-<script src="meshedit.js?v=20261101rumpf1"></script>
+<script src="meshocc.js?v=20261206gap1"></script>
+<script src="meshedit.js?v=20261209sm19"></script>
 <script src="meshsection.js?v=20261101rumpf1"></script>
 <script src="cockpit.js?v=20261101rumpf1"></script>
-<script src="fraese.js?v=20261114nrib2"></script>
+<script src="fraese.js?v=20261129frcon"></script>
 <script src="schrift_fonts.js?v=20261004gerade2"></script>
 <script src="schrift.js?v=20261004gerade2"></script>
 <script src="ausschnitt.js?v=20261101rumpf1"></script>
@@ -1964,22 +1967,22 @@
 <script src="fsim_arcus.js?v=20261126fg2"></script>
 <script src="fsim_dg300.js?v=20261126fg2"></script>
 <script src="flugsim.js?v=20261126fsim29"></script>
-<script src="staender.js?v=20261123tfst26"></script>
+<script src="staender.js?v=20261205tfst29"></script>
 <script src="neuralfoil_data.js?v=20261004gerade2"></script>
-<script src="neuralfoil.js?v=20261008align3"></script>
+<script src="neuralfoil.js?v=20261212kl"></script>
 <script src="profpolare.js?v=20261012re"></script>
-<script src="foilpolar.js?v=20261101b"></script>
+<script src="foilpolar.js?v=20261212kl"></script>
 <script src="kfm.js?v=20261008align"></script>
 <script src="foildb.js?v=20261101a"></script>
 <script src="compute.js?v=20261126ktv2"></script>
-<script src="wings.js?v=20261126swmin"></script>
+<script src="wings.js?v=20261213id1"></script>
 <script src="overview_bg.js?v=20261004gerade2"></script>
 <script src="overview.js?v=20261023mf"></script>
 <script src="ptedit.js?v=20261011dat"></script>
 <script src="profedit.js?v=20261110name"></script>
 <script src="tabmenu.js?v=20261127tm2"></script>
-<script src="undo.js?v=20261126srvr1"></script>
-<script src="app.js?v=20261126srvr1"></script>
+<script src="undo.js?v=20261213f1"></script>
+<script src="app.js?v=20261212avl1"></script>
 </body>
 </html>
 

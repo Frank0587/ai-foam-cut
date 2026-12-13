@@ -5,6 +5,8 @@
  * je nach Wahl (global je Steg, einzeln je Rippe überschreibbar):
  *   through = nicht geschnitten, both = geteilt (geht vor und hinter dem Steg weiter),
  *   front = endet am Steg (nur davor), back = beginnt am Steg (nur dahinter).
+ * Alternativ (r.byRange) legt jede Rippe ihre Teilstücke selbst fest: rib.ranges = „0-50 75-110 120-135“ (mm ab Nase);
+ * die Stege schneiden dann nicht, Überschneidungen werden nur gemeldet.
  * Löcher (z. B. Servokabel): für alle Rippen und je Rippe, Lage in % der Sehne ab Nase + mm ab Höhenmitte.
  * 3D-Fenster: Schale/Lagen, Gurt, Stege, Rippen, Steckung + Hülse, alles einzeln ein-/ausblendbar.
  * Wird nur geschützt aus stegh.js gerufen (App.StegRippen && …).
@@ -70,6 +72,23 @@
     const top = sec.top - ins, bot = sec.bot + ins;
     return top > bot ? { top, bot } : null;
   }
+  // Eigene Bereiche je Rippe (r.byRange): „0-50 75-110 120-135“ → [[0,50],[75,110],[120,135]] in mm ab Nase.
+  // Trenner Leerzeichen oder ;, Komma als Dezimalzeichen (oder als Trenner, wenn es so nicht lesbar ist).
+  const RANGE_RE = /^(\d+(?:[.,]\d+)?)-(\d+(?:[.,]\d+)?)$/;
+  function parseRanges(s) {
+    const list = [], bad = [], num = v => parseFloat(v.replace(',', '.'));
+    const one = tok => { const m = RANGE_RE.exec(tok); if (!m) return null; const a = num(m[1]), b = num(m[2]); return [Math.min(a, b), Math.max(a, b)]; };
+    String(s || '').replace(/\s*(?:-|–|—|\.\.|bis)\s*/gi, '-').split(/[\s;]+/).filter(Boolean).forEach(tok => {
+      let R = one(tok);
+      if (R) { list.push(R); return; }
+      const sub = tok.split(',').filter(Boolean).map(one);
+      if (sub.length > 1 && sub.every(Boolean)) sub.forEach(q => list.push(q)); else bad.push(tok);
+    });
+    list.sort((a, b) => a[0] - b[0]);
+    const out = []; let merged = false;
+    list.forEach(q => { if (q[1] - q[0] <= 1e-6) return; const L = out[out.length - 1]; if (L && q[0] <= L[1] + 1e-6) { L[1] = Math.max(L[1], q[1]); merged = true; } else out.push(q.slice()); });
+    return { list: out, bad, merged };
+  }
   function circ(cx, cy, rx, ry, n) { const P = []; for (let i = 0; i < n; i++) { const a = 2 * Math.PI * i / n; P.push([cx + rx * Math.cos(a), cy + ry * Math.sin(a)]); } return P; }
   // Langloch: Länge l in Flugrichtung (≥ d), Höhe d
   function slot(cx, cy, d, l) {
@@ -86,10 +105,32 @@
     for (let i = 0; i <= N; i++) xs.push(f.le + f.c * (1e-4 + (1 - 2e-4) * (1 - Math.cos(Math.PI * i / N)) / 2));
     let ivs = null;
     const valid = xs.filter(x => innerAt(G, c, r, x, z));
-    if (valid.length < 2) return { z, f, pieces: [], dropped: [], ids: [], warn: [T('Kein Platz für eine Rippe an dieser Stelle.')] };
-    ivs = [[valid[0], valid[valid.length - 1], 'LE', 'TE']];   // Teilstück + Grenze links/rechts (Nase, Steg-Schlüssel, Endleiste)
-    const cl = Math.max(0, +r.webGap || 0), cuts = [];
+    if (valid.length < 2) return { z, f, pieces: [], dropped: [], ids: [], webs: [], span: null, warn: [T('Kein Platz für eine Rippe an dieser Stelle.')] };
+    const byR = !!r.byRange, span = [valid[0] - f.le, valid[valid.length - 1] - f.le], webs = [];
+    // Stege an dieser Rippe (für die Anzeige und die Prüfung der eigenen Bereiche), x ab Nase
     D.forEach(d => {
+      if (z < d.a - 1e-6 || z > d.b + 1e-6) return;
+      const a = d.at(z, 0); if (a.h == null || a.h <= 0) return;
+      const w = S.webOf(d.st, d.kind); webs.push({ name: d.st.name || stegKeyOf(c, d), lo: a.x - w / 2 - f.le, hi: a.x + w / 2 - f.le });
+    });
+    const fr = (a, b) => S.f1(a) + '–' + S.f1(b);
+    ivs = [[valid[0], valid[valid.length - 1], 'LE', 'TE']];   // Teilstück + Grenze links/rechts (Nase, Steg-Schlüssel, Endleiste)
+    if (byR) {
+      // eigene Bereiche: genau diese Teilstücke (auf die Rippe begrenzt), die Stege schneiden nicht
+      const PR = parseRanges(rib.ranges);
+      PR.bad.forEach(tok => warn.push(T('Nicht lesbar:') + ' „' + tok + '“'));
+      if (PR.merged) warn.push(T('Bereiche überlappen, zusammengefasst.'));
+      if (PR.list.length) {
+        ivs = [];
+        PR.list.forEach(([a, b], k) => {
+          const p = Math.max(valid[0], f.le + a), q = Math.min(valid[valid.length - 1], f.le + b);
+          if (q - p > 0.5) ivs.push([p, q, 'R' + (k + 1), '']); else warn.push(T('Teilstück') + ' ' + fr(a, b) + ' ' + T('liegt außerhalb der Rippe.'));
+        });
+      } else if (!PR.bad.length) warn.push(T('Keine Bereiche eingegeben – ganze Rippe.'));
+      ivs.forEach(([p, q]) => webs.forEach(w => { if (p - f.le < w.hi - 0.05 && q - f.le > w.lo + 0.05) warn.push(T('Teilstück') + ' ' + fr(p - f.le, q - f.le) + ' ' + T('überschneidet') + ' ' + w.name + ' (' + fr(w.lo, w.hi) + ' mm)'); }));
+    }
+    const cl = Math.max(0, +r.webGap || 0), cuts = [];
+    if (!byR) D.forEach(d => {
       if (z < d.a - 1e-6 || z > d.b + 1e-6) return;
       const a = d.at(z, 0); if (a.h == null || a.h <= 0) return;
       const key = stegKeyOf(c, d), mode = (rib.cut && rib.cut[key]) || r.cut[key] || 'both';
@@ -105,9 +146,9 @@
       ivs = out.filter(iv => iv[1] - iv[0] > 1e-6);
     });
     const all = ivs.filter(iv => iv[1] - iv[0] > 0.5).map(([p, q, lk, rk]) => {
-      const X = [p].concat(xs.filter(x => x > p + 1e-6 && x < q - 1e-6), [q]), up = [], dn = [], id = lk + '|' + rk;
+      const X = [p].concat(xs.filter(x => x > p + 1e-6 && x < q - 1e-6), [q]), up = [], dn = [], id = byR ? lk : lk + '|' + rk;
       X.forEach(x => { const s = innerAt(G, c, r, x, z); if (s) { up.push([x, s.top]); dn.push([x, s.bot]); } });
-      const own = rib.drop && rib.drop[id], drop = own === 'drop' || (own !== 'keep' && !!(r.drop && r.drop[id]));
+      const own = !byR && rib.drop && rib.drop[id], drop = !byR && (own === 'drop' || (own !== 'keep' && !!(r.drop && r.drop[id])));
       return { a: p, b: q, id, drop, P: up.concat(dn.reverse()), holes: [] };
     }).filter(pc => pc.P.length >= 4);
     const pieces = all.filter(pc => !pc.drop), dropped = all.filter(pc => pc.drop);
@@ -134,8 +175,8 @@
       const pc = pieces.find(q => xc > q.a && xc < q.b);
       if (pc) pc.holes.push(H);
     }
-    if (!pieces.length) warn.push(T('Von den Stegen ganz weggeschnitten.'));
-    return { z, f, pieces, dropped, ids: all.map(pc => pc.id), warn };
+    if (!pieces.length && !byR) warn.push(T('Von den Stegen ganz weggeschnitten.'));
+    return { z, f, pieces, dropped, ids: byR ? [] : all.map(pc => pc.id), webs, span, warn };
   }
   // Name einer Teilstück-Grenze bzw. eines Teilstücks „Nase – Holmsteg 1“
   function bName(c, k) {
@@ -159,7 +200,9 @@
     const again = () => { regen(G, r); H.refresh(); };
     numRow(det, 'Rippendicke (mm)', () => r.t, v => { r.t = Math.max(0.1, v); H.upd(); }, Object.assign({}, NR, { step: 0.5, min: 0.1 }));
     numRow(det, 'Spiel zur Schale/zum Gurt (mm)', () => r.gap || 0, v => { r.gap = Math.max(0, v); H.upd(); }, Object.assign({}, NR, { step: 0.1 }));
-    numRow(det, 'Spiel zum Steg (mm)', () => r.webGap || 0, v => { r.webGap = Math.max(0, v); H.upd(); }, Object.assign({}, NR, { step: 0.1 }));
+    selectRow(det, 'Teilstücke der Rippen', [['', 'an den Stegen schneiden'], ['1', 'eigene Bereiche je Rippe (mm ab Nase)']], () => (r.byRange ? '1' : ''), v => { r.byRange = v === '1'; H.refresh(); });
+    if (r.byRange) hint(det, 'Teilstücke je Rippe unten bei der gewählten Rippe als „von-bis“ in mm ab der Nase eingeben, z. B. 0-50 75-110 120-135. Die Stege schneiden die Rippen dann nicht; Überschneidungen mit einem Steg werden gemeldet.');
+    else numRow(det, 'Spiel zum Steg (mm)', () => r.webGap || 0, v => { r.webGap = Math.max(0, v); H.upd(); }, Object.assign({}, NR, { step: 0.1 }));
     hint(det, 'Rippen stehen parallel zur Wurzelrippe; Kontur = Profil innen (Schale, im Gurtbereich Gurt-Innenfläche) abzüglich Spiel.');
     if (S.rootPlane && S.rootPlane(G, c)) hint(det, 'Wurzelrippe eingerückt: Die Stützrippen bleiben in Flugrichtung. Rippen ganz vor der Wurzelrippe (auch die an der Wurzel) entfallen, Rippen im Bereich der Schräge werden an der Wurzelrippe abgeschnitten.');
     // Verteilung
@@ -173,12 +216,12 @@
     } else hint(det, 'Lage jeder Rippe einzeln unten bei der gewählten Rippe. Ändern der Lage einer verteilten Rippe schaltet auf „frei“.');
     // Schnitt durch die Stege, global je Steg
     const D = S.allStege(G, c);
-    if (D.length) {
+    if (D.length && !r.byRange) {
       subhead(det, 'Schnitt durch die Stege (alle Rippen)');
       D.forEach(d => { const k = stegKeyOf(c, d); selectRow(det, d.st.name || k, CUTS, () => r.cut[k] || 'both', v => { r.cut[k] = v; H.upd(); }); });
     }
     // Teilstücke zwischen den Stegen entfernen (alle Rippen)
-    {
+    if (!r.byRange) {
       if (!r.drop || typeof r.drop !== 'object') r.drop = {};
       const ids = []; r.list.forEach(rib => ribGeom(G, c, r, rib, D).ids.forEach(id => { if (ids.indexOf(id) < 0) ids.push(id); }));
       if (ids.length > 1 || (ids.length === 1 && ids[0] !== 'LE|TE')) {
@@ -222,7 +265,8 @@
       // in die größte Lücke
       const zs = [0].concat(r.list.map(q => +q.z || 0), [G.L]).sort((a, b) => a - b); let best = 0, bz = G.L / 2;
       for (let i = 1; i < zs.length; i++) if (zs[i] - zs[i - 1] > best) { best = zs[i] - zs[i - 1]; bz = (zs[i] + zs[i - 1]) / 2; }
-      r.mode = 'manual'; r.list.push({ z: Math.round(bz * 10) / 10 }); r.list.sort((a, b) => a.z - b.z); selRib = r.list.findIndex(q => Math.abs(q.z - Math.round(bz * 10) / 10) < 1e-6); H.refresh();
+      const nr = { z: Math.round(bz * 10) / 10 }, src = r.list[selRib]; if (src && src.ranges) nr.ranges = src.ranges;   // Bereiche der gewählten Rippe mitnehmen
+      r.mode = 'manual'; r.list.push(nr); r.list.sort((a, b) => a.z - b.z); selRib = r.list.findIndex(q => Math.abs(q.z - Math.round(bz * 10) / 10) < 1e-6); H.refresh();
     };
     bar.appendChild(ad);
     if (r.list.length) {
@@ -235,11 +279,33 @@
     if (rib) {
       subhead(det, T('Rippe') + ' ' + (selRib + 1));
       numRow(det, 'Lage (mm ab Wurzel)', () => rib.z, v => { rib.z = S.clamp(v, 0, G.L); r.mode = 'manual'; r.list.sort((a, b) => a.z - b.z); select(r.list.indexOf(rib)); }, Object.assign({}, NR, { step: 5 }));
-      if (D.length) D.forEach(d => {
+      if (r.byRange) {
+        // eigene Bereiche dieser Rippe (Übernahme mit Enter oder beim Verlassen des Felds)
+        const row = document.createElement('div'); row.className = 'row';
+        const l = document.createElement('label'); l.textContent = T('Bereiche (mm ab Nase)');
+        const inp = document.createElement('input'); inp.type = 'text'; inp.value = rib.ranges || ''; inp.placeholder = T('z. B. 0-50 75-110 120-135');
+        inp.title = T('Je Teilstück „von-bis“ in mm ab der Nase, getrennt durch Leerzeichen oder ; — leer = ganze Rippe');
+        let last = inp.value;
+        const go = () => { if (inp.value === last) return; last = inp.value; const v = inp.value.trim(); if (v) rib.ranges = v; else delete rib.ranges; H.refresh(); };
+        inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
+        inp.onchange = go; inp.onblur = go;
+        row.append(l, inp); det.appendChild(row);
+        const g0 = ribGeom(G, c, r, rib, D), info = document.createElement('div'); info.style.cssText = 'font-size:12px;margin-top:2px;color:var(--muted,#8a97a6)';
+        const fr = (a, b) => S.f1(a) + '–' + S.f1(b);
+        info.textContent = (g0.span ? T('Rippe innen (mm ab Nase)') + ': ' + fr(g0.span[0], g0.span[1]) : '')
+          + (g0.webs.length ? ' · ' + T('Stege (mm ab Nase)') + ': ' + g0.webs.map(w => w.name + ' ' + fr(w.lo, w.hi)).join(', ') : '');
+        det.appendChild(info);
+        if (r.list.length > 1) {
+          const cp = document.createElement('button'); cp.textContent = T('Bereiche auf alle Rippen übertragen'); cp.style.marginTop = '4px';
+          cp.title = T('Die Bereiche dieser Rippe für alle Stützrippen übernehmen (ersetzt deren Bereiche)');
+          cp.onclick = () => { r.list.forEach(q => { if (rib.ranges) q.ranges = rib.ranges; else delete q.ranges; }); H.refresh(); };
+          det.appendChild(cp);
+        }
+      } else if (D.length) D.forEach(d => {
         const k = stegKeyOf(c, d);
         selectRow(det, (d.st.name || k), [['', 'wie für alle Rippen']].concat(CUTS), () => (rib.cut && rib.cut[k]) || '', v => { if (!rib.cut) rib.cut = {}; if (v) rib.cut[k] = v; else delete rib.cut[k]; H.upd(); });
       });
-      {
+      if (!r.byRange) {
         const ids = ribGeom(G, c, r, rib, D).ids;
         if (ids.length > 1 || (ids.length === 1 && ids[0] !== 'LE|TE')) ids.forEach(id => selectRow(det, T('Teilstück') + ' ' + pName(c, id), [['', 'wie für alle Rippen'], ['keep', 'behalten'], ['drop', 'entfernen']], () => (rib.drop && rib.drop[id]) || '', v => { if (!rib.drop) rib.drop = {}; if (v) rib.drop[id] = v; else delete rib.drop[id]; H.upd(); }));
       }

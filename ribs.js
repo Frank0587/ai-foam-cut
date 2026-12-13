@@ -37,8 +37,20 @@
     if (t.height == null) t.height = 40; // Höhe des Rechtecks (mm)
     if (t.thick == null) t.thick = 8;    // Dicke der Schablone / Extrusion (mm)
     if (t.numDepth == null) t.numDepth = 1; // Tiefe der eingelassenen Nummer (mm)
-    if (t.numSize == null) t.numSize = 8;   // Ziffernhöhe (mm bzw. % — siehe sizeMode)
-    if (t.sizeMode == null) t.sizeMode = 'mm';   // 'mm' | 'pct' (% der Profillänge) für Überstand/Tiefe/Höhe/Ziffernhöhe
+    if (t.numSize == null) t.numSize = 8;   // Ziffernhöhe (mm)
+    // Nur die Tiefe nach hinten wahlweise in % der Profillänge ('mm' | 'pct');
+    // Überstand, Höhe und Ziffernhöhe sind immer mm. Bis 2026-11-28 schaltete
+    // sizeMode alle vier Maße gemeinsam um — alte 'pct'-Stände werden einmalig
+    // übernommen: Tiefe bleibt in %, die übrigen drei werden mit der Sehne der
+    // Wurzelrippe in mm umgerechnet (ohne Tragfläche: Standardwerte).
+    if (t.backMode == null) {
+      t.backMode = t.sizeMode === 'pct' ? 'pct' : 'mm';
+      if (t.sizeMode === 'pct') {
+        const ch = ribRefChord(), mm = (v, d) => ch ? Math.round((v || 0) / 100 * ch * 10) / 10 : d;
+        t.front = mm(t.front, 12); t.height = mm(t.height, 40); t.numSize = mm(t.numSize, 8);
+      }
+    }
+    delete t.sizeMode;
     if (t.show == null) t.show = true;   // Umriss in der Rippen-Galerie zeigen
     // Rib-eigene Profil-Einstellungen (gelten NUR im Rippendesigner):
     if (r.points == null) r.points = 160;   // Profilpunkte je Rippe
@@ -504,6 +516,19 @@
     return rects;
   }
 
+  // Sehne der Wurzelrippe (mm) für das Umrechnen mm ↔ % der Tiefe nach hinten;
+  // 0, solange keine Tragfläche berechnet ist. Ruft ribCfg() NICHT auf (wird
+  // aus dessen Altstand-Übernahme heraus benutzt).
+  function ribRefChord() {
+    try {
+      const c = App.wing && App.wing.cuts && App.wing.cuts[0], p = c && c.root && c.root.pts;
+      if (!p || p.length < 3) return 0;
+      let lo = Infinity, hi = -Infinity;
+      p.forEach(q => { if (q.x < lo) lo = q.x; if (q.x > hi) hi = q.x; });
+      return hi > lo ? hi - lo : 0;
+    } catch (e) { return 0; }
+  }
+
   // --- 2D-Negativ der Nase (in Rippen-mm, LE-Bereich) ------------------
   function ribTemplate2D(pts) {
     const tp = ribCfg().tpl;
@@ -514,13 +539,14 @@
     const fine = (Airfoil.resample(pts, 400)) || pts;
     const xs = fine.map(p => p.x), leX = Math.min.apply(null, xs), teX = Math.max.apply(null, xs);
     const chord = (teX - leX) || 1;
-    // Größen wahlweise in mm oder in % der Profillänge (Sehne dieser Rippe).
-    const sz = v => tp.sizeMode === 'pct' ? (v || 0) / 100 * chord : (v || 0);
-    const xF = leX - Math.max(0, sz(tp.front)), xR = leX + Math.max(1, sz(tp.back));
+    // Tiefe nach hinten wahlweise in % der Profillänge (Sehne dieser Rippe),
+    // alle übrigen Maße in mm.
+    const back = tp.backMode === 'pct' ? (tp.back || 0) / 100 * chord : (tp.back || 0);
+    const xF = leX - Math.max(0, tp.front || 0), xR = leX + Math.max(1, back);
     const sR = surfaceAtX(fine, xR); if (!sR) return { ok: false };
     const yc = (sR.top + sR.bot) / 2;
-    let H = Math.max(1, sz(tp.height)); const need = (sR.top - sR.bot) + 6; if (H < need) H = need;
-    const numH = Math.max(1, sz(tp.numSize));   // aufgelöste Ziffernhöhe (mm)
+    let H = Math.max(1, tp.height || 0); const need = (sR.top - sR.bot) + 6; if (H < need) H = need;
+    const numH = Math.max(1, tp.numSize || 0);   // Ziffernhöhe (mm)
     const yB = yc - H / 2, yT = yc + H / 2;
     // Nasenbogen = alle Konturpunkte mit x<=xR (inkl. exakter Kreuzungen bei xR),
     // in Kontur-Reihenfolge: obere Kreuzung -> Nase -> untere Kreuzung.
@@ -619,7 +645,11 @@
     });
     return templates;
   }
-  function exportRibTemplates() {
+  // fmt: 'stl' (Standard) oder '3mf' — eine 3MF-Datei, jede Schablone ein eigenes
+  // Objekt (im Slicer einzeln verschiebbar), auch bei nur einer Schablone. Das
+  // Format ist in der Vorschau vorgewählt und dort noch umschaltbar.
+  function exportRibTemplates(fmt) {
+    fmt = fmt === '3mf' ? '3mf' : 'stl';
     if (DEMO.blocked()) return;
     if (!App.wing || !App.wing.cuts || !App.wing.cuts.length) { alert(T('Keine Tragfläche.')); return; }
     const templates = ribCollectTemplates();
@@ -628,11 +658,11 @@
     // Speicherorts (nicht still in einen gemerkten Ordner schreiben).
     const wt = App.wingFileTag ? App.wingFileTag() : '';   // mehrere Tragflächen: Name voranstellen
     const nm = (wt ? wt + '_' : '') + 'nasenschablonen';
-    if (App.stlSaveMany && templates.length > 1) {   // je Schablone ein eigenes Teil (3MF oder STL je Teil)
+    if (App.stlSaveMany && (templates.length > 1 || fmt === '3mf')) {   // je Schablone ein eigenes Teil (3MF oder STL je Teil)
       const tp = ribCfg().tpl, Tt = Math.max(1, tp.thick), depth = Math.min(tp.numDepth, Tt - 0.5);
       let yOff = 0;
       const list = templates.map((tpl, i) => { const v = trisToVerts(templateTris(tpl, Tt, depth, yOff)); yOff += (tpl.rect.yT - tpl.rect.yB) + 15; return { name: nm + '_' + String(i + 1).padStart(2, '0') + '.stl', v }; });
-      App.stlSaveMany(list, 'save', { name: nm }); return;
+      App.stlSaveMany(list, 'save', { name: nm, fmt }); return;
     }
     App.exportViaPicker(nm + '.stl', ribTemplateSTL(templates), 'model/stl', 'save');
   }
@@ -706,21 +736,24 @@
     ribBodyTrisAll(bodies, T).forEach(t => { body += stlFacet(t[0], t[1], t[2]); });
     return 'solid rippen\n' + body + 'endsolid rippen\n';
   }
-  function exportRibBodies() {
+  // fmt: 'stl' (Standard) oder '3mf' — wie bei den Nasenschablonen: eine 3MF-Datei,
+  // jede Rippe (Halbrippe) ein eigenes Objekt, auch bei nur einer Rippe.
+  function exportRibBodies(fmt) {
+    fmt = fmt === '3mf' ? '3mf' : 'stl';
     if (DEMO.blocked()) return;
     if (!App.wing || !App.wing.cuts || !App.wing.cuts.length) { alert(T('Keine Tragfläche.')); return; }
     const bodies = ribCollectBodies();
     if (!bodies.length) { alert(T('Keine Rippen.')); return; }
     const Tk = Math.max(0.5, ribCfg().stlThick || 3);
     const wt = App.wingFileTag ? App.wingFileTag() : '', nm = (wt ? wt + '_' : '') + 'rippen';
-    if (App.stlSaveMany && bodies.length > 1) {   // je Rippe ein eigenes Teil (3MF oder STL je Teil)
+    if (App.stlSaveMany && (bodies.length > 1 || fmt === '3mf')) {   // je Rippe ein eigenes Teil (3MF oder STL je Teil)
       let yOff = 0;
       const list = bodies.map((b, i) => {
         const outer = b.outer.map(p => ({ x: p.x - b.minx, y: p.y - b.miny })), holes = b.holes.map(h => h.map(p => ({ x: p.x - b.minx, y: p.y - b.miny })));
         const v = trisToVerts(ribBodyTris(outer, holes, Tk, yOff)); yOff += b.h + 15;
         return { name: nm + '_' + (b.name || String(i + 1).padStart(2, '0')) + '.stl', v };
       });
-      App.stlSaveMany(list, 'save', { name: nm }); return;
+      App.stlSaveMany(list, 'save', { name: nm, fmt }); return;
     }
     App.exportViaPicker(nm + '.stl', ribBodySTL(bodies, Tk), 'model/stl', 'save');
   }
@@ -1052,20 +1085,30 @@
       + 'aufsteigend nummeriert (Nummer als Vertiefung).');
     App.boolRow(gt.body, 'Umriss in Galerie zeigen', () => tp.show,
       v => { tp.show = v; renderRib(); });
-    App.selectRow(gt.body, 'Maße in',
+    App.numRow(gt.body, 'Überstand vorne (mm)', () => tp.front, v => { tp.front = Math.max(0, v); renderRib(); }, { step: 1, min: 0, norender: true });
+    // Nur die Tiefe nach hinten wahlweise in % der Profillänge. Beim Umschalten
+    // wird der Wert mit der Sehne der Wurzelrippe umgerechnet, damit Rippe 1
+    // gleich bleibt.
+    App.selectRow(gt.body, 'Tiefe nach hinten in',
       [['mm', 'mm'], ['pct', '% der Profillänge']],
-      () => tp.sizeMode, v => { tp.sizeMode = v; App.buildSidebar(); renderRib(); },
-      'Einheit für Überstand, Tiefe, Höhe und Ziffernhöhe: feste mm oder ein '
-      + 'Anteil der Profilsehne jeder Rippe (skaliert automatisch mit der Rippengröße).');
-    const u = tp.sizeMode === 'pct' ? '%' : 'mm';
-    const st = tp.sizeMode === 'pct' ? 0.5 : 1;
-    App.numRow(gt.body, T('Überstand vorne (') + u + ')', () => tp.front, v => { tp.front = Math.max(0, v); renderRib(); }, { step: st, min: 0, norender: true });
-    App.numRow(gt.body, T('Tiefe nach hinten (') + u + ')', () => tp.back, v => { tp.back = Math.max(0.1, v); renderRib(); }, { step: st, min: 0.1, norender: true,
-      hint: 'Wie weit das Rechteck ab der Nasenleiste über die Rippe nach hinten reicht.' });
-    App.numRow(gt.body, T('Höhe (') + u + ')', () => tp.height, v => { tp.height = Math.max(0.1, v); renderRib(); }, { step: st, min: 0.1, norender: true,
+      () => tp.backMode, v => {
+        if (v !== tp.backMode) {
+          const ch = ribRefChord();
+          if (ch) tp.back = Math.round((v === 'pct' ? tp.back / ch * 100 : tp.back / 100 * ch) * 10) / 10;
+        }
+        tp.backMode = v; App.buildSidebar(); renderRib();
+      },
+      'Tiefe nach hinten als feste mm oder als Anteil der Profilsehne jeder Rippe '
+      + '(skaliert automatisch mit der Rippengröße). Überstand, Höhe und Ziffernhöhe bleiben in mm.');
+    const bPct = tp.backMode === 'pct';
+    App.numRow(gt.body, T('Tiefe nach hinten (') + (bPct ? '%' : 'mm') + ')', () => tp.back,
+      v => { tp.back = Math.max(0.1, bPct ? Math.min(95, v) : v); renderRib(); },
+      Object.assign({ step: bPct ? 0.5 : 1, min: 0.1, norender: true,
+        hint: 'Wie weit das Rechteck ab der Nasenleiste über die Rippe nach hinten reicht.' }, bPct ? { max: 95 } : {}));
+    App.numRow(gt.body, 'Höhe (mm)', () => tp.height, v => { tp.height = Math.max(0.1, v); renderRib(); }, { step: 1, min: 0.1, norender: true,
       hint: 'Rechteckhöhe. Wird automatisch vergrößert, falls die Profilnase höher ist.' });
     App.numRow(gt.body, 'Dicke der Schablone (mm)', () => tp.thick, v => { tp.thick = Math.max(1, v); }, { step: 0.5, min: 1, norender: true });
-    App.numRow(gt.body, T('Ziffernhöhe (') + u + ')', () => tp.numSize, v => { tp.numSize = Math.max(0.5, v); renderRib(); }, { step: st, min: 0.5, norender: true });
+    App.numRow(gt.body, 'Ziffernhöhe (mm)', () => tp.numSize, v => { tp.numSize = Math.max(0.5, v); renderRib(); }, { step: 1, min: 0.5, norender: true });
     App.numRow(gt.body, 'Tiefe der Nummer (mm)', () => tp.numDepth, v => { tp.numDepth = Math.max(0, v); }, { step: 0.1, min: 0, norender: true,
       hint: 'Wie tief die eingelassene Nummer in die Oberseite geht.' });
     const bv = document.createElement('button');
@@ -1074,13 +1117,21 @@
     gt.body.appendChild(bv);
     const be = document.createElement('button'); be.className = 'primary';
     be.textContent = T('Nasenschablonen als STL exportieren');
-    be.onclick = exportRibTemplates; DEMO.btn(be);
+    be.onclick = () => exportRibTemplates('stl'); DEMO.btn(be);
     gt.body.appendChild(be);
+    if (App.stlSaveMany) {
+      const b3 = document.createElement('button'); b3.className = 'primary';
+      b3.textContent = T('Nasenschablonen als 3MF exportieren');
+      b3.title = T('Eine 3MF-Datei, jede Schablone ein eigenes Objekt (im Slicer einzeln verschieb- und einstellbar).');
+      b3.onclick = () => exportRibTemplates('3mf'); DEMO.btn(b3);
+      gt.body.appendChild(b3);
+    }
     if (DEMO.on) App.hint(gt.body, DEMO.msg);
     side.appendChild(gt.g);
 
     // --- Rippen als STL (Volumenkörper) ----------------------------------
-    const gb = App.grp('Rippen als STL', false, 'rib');
+    // Schlüssel bleibt „Rippen als STL“ (Auf-/Zuklapp-Zustand, Menüfarbe).
+    const gb = App.grp(App.stlSaveMany ? 'Rippen als STL / 3MF' : 'Rippen als STL', false, 'rib', { key: 'Rippen als STL' });
     App.hint(gb.body, 'Die Rippen-Außenkonturen werden auf die gewählte Dicke extrudiert '
       + '(Halbrippen als getrennte Körper). Holmausschnitte werden – falls aktiv – '
       + 'als durchgehende Löcher ausgespart. Aufgereiht wie in der Galerie.');
@@ -1092,8 +1143,15 @@
     gb.body.appendChild(bvr);
     const ber = document.createElement('button'); ber.className = 'primary';
     ber.textContent = T('Rippen als STL exportieren');
-    ber.onclick = exportRibBodies; DEMO.btn(ber);
+    ber.onclick = () => exportRibBodies('stl'); DEMO.btn(ber);
     gb.body.appendChild(ber);
+    if (App.stlSaveMany) {
+      const br3 = document.createElement('button'); br3.className = 'primary';
+      br3.textContent = T('Rippen als 3MF exportieren');
+      br3.title = T('Eine 3MF-Datei, jede Rippe ein eigenes Objekt (im Slicer einzeln verschieb- und einstellbar).');
+      br3.onclick = () => exportRibBodies('3mf'); DEMO.btn(br3);
+      gb.body.appendChild(br3);
+    }
     if (DEMO.on) App.hint(gb.body, DEMO.msg);
     side.appendChild(gb.g);
   }

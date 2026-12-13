@@ -215,7 +215,7 @@
     // der Boden nicht durch die gegenüberliegende Profilseite stößt.
     // Maßgebend ist die DÜNNSTE Stelle über die Taschenbreite (nahe der Nase ändert
     // sich die Dicke über wenige mm stark — nur die Mitte zu prüfen ließ den Boden
-    // vorne durch die Gegenseite stoßen: Rückmeldung Neil, Gurt nahe Nasenleiste).
+    // vorne durch die Gegenseite stoßen: Rückmeldung Tester, Gurt nahe Nasenleiste).
     let thickMin = thick;
     for (let k = 0; k <= 8; k++) {
       const sx = surfaceAtX(tp, xc - halfW + 2 * halfW * k / 8);
@@ -1215,7 +1215,7 @@
     // applySparCuts in die Profilbahn eingerechnet (kein Anfahr-Schlitz). Bei Beplankung
     // liegt die Tasche im KERN: die Schnittbahn ist die Kernbahn, ihr Boden liegt um die
     // Tiefe unter der Kern-Oberfläche — die Vorschau muss dasselbe zeigen (vorher ab
-    // Außenprofil gemessen -> Tasche wirkte um die Beplankung zu flach, Rückmeldung Neil).
+    // Außenprofil gemessen -> Tasche wirkte um die Beplankung zu flach, Rückmeldung Tester).
     if (isPocket(sp)) {
       const sides = (sp.pkSide === 'top' || sp.pkSide === 'bottom') ? [sp.pkSide] : ['top', 'bottom'];
       const g1 = pocketGeom(pts, sp, null, which, fromLE, sides[0], pkCore); if (!g1) return null;

@@ -815,6 +815,7 @@
       gc.body.appendChild(b);
       side.appendChild(gc.g);
     }
+    if (App.state.activeTab !== 'rpss') return;   // in der CAD-Bearbeitung nur der Rückweg — der Rest holt das volle Rumpfnetz
     const c = cfg(), RD = () => render(), RB = () => { buildSidebar(); render(); };
     const txt = (body, label, get, set) => { const r = document.createElement('div'); r.className = 'row'; const l = document.createElement('label'); l.textContent = T(label); const i = document.createElement('input'); i.type = 'text'; i.value = get(); i.onchange = () => { const v = i.value; setTimeout(() => set(v), 0); }; r.appendChild(l); r.appendChild(i); body.appendChild(r); };
     const bar = body => { const b = document.createElement('div'); b.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px;margin-top:4px'; body.appendChild(b); return b; };
@@ -928,7 +929,19 @@
     side.appendChild(g4.g);
   }
 
+  // Rumpf maßstäblich skaliert (Reiter „Rumpf“, scaleUniform): Schnittlagen und Ausschnitte (Teile-Koordinaten) wandern mit,
+  // Materialstärke, Wandabzug, Spiel und Zapfen bleiben. Nur bei Quelle „Rumpf“ (ein eigenes STL bleibt, wie es ist).
+  function scaleBy(f) {
+    const c0 = state.cfg.rpss; if (!c0 || typeof c0 !== 'object' || !(f > 0) || (c0.from && c0.from !== 'rpro')) return false;
+    const c = cfg(), s = v => v == null || v === '' || !isFinite(+v) ? v : r1(+v * f), s4 = v => Math.round(+v * f * 1e4) / 1e4;
+    for (const k of c.cuts) {
+      k.x = s(k.x); k.c = s(k.c);
+      if (Array.isArray(k.holes)) for (const L of k.holes) if (Array.isArray(L)) for (const q of L) { q.x = s4(q.x); q.y = s4(q.y); }
+    }
+    return true;
+  }
+
   Object.assign(App, { rpssSidebar });
-  window.RproSchnitte = { show, render, build, exportDxf, exportCsv, toCad, editInCad, takeFromCad,
+  window.RproSchnitte = { show, render, build, exportDxf, exportCsv, toCad, editInCad, takeFromCad, scaleBy,
     _test: { boolOp, planeOf, sectionOf, slice, chain3, innerGrid, outerGrid, jointLine, lineIv, frameOf, orient, area, deloop, ed, memo } };
 })();

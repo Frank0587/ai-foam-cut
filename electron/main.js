@@ -184,6 +184,41 @@ function chooseSettingsFile() {
 }
 
 // ------------------------------------------------------------- serielle Ports
+// USB-Seriell-Chips nach Hersteller-ID (Electron liefert vendorId als
+// Dezimaltext, z. B. "6790" = 0x1A86).
+const USB_CHIPS = {
+  0x1A86: 'CH340/CH341 (z. B. Genmitsu 3018, Arduino-Nachbau)',
+  0x0403: 'FTDI', 0x10C4: 'CP210x', 0x2341: 'Arduino', 0x2A03: 'Arduino',
+  0x0483: 'STM32 (z. B. grblHAL)', 0x2E8A: 'RP2040 (z. B. SKR Pico)', 0x303A: 'ESP32',
+};
+// Eintraege fuer den Auswahldialog: doppelte portIds raus, USB-Anschluesse
+// zuerst (der erste ist vorgewaehlt), Bluetooth markiert und ans Ende. Bisher
+// stand z. B. ein Bluetooth-Kopfhoerer oben und war vorgewaehlt - ein Klick auf
+// „Verbinden“ verband dann nicht mit der Fraese (Genmitsu 3018 = „USB Serial“).
+function describePorts(portList) {
+  const seen = new Set();
+  return portList.filter(function (p) {
+    if (seen.has(p.portId)) return false;
+    seen.add(p.portId); return true;
+  }).map(function (p) {
+    const disp = p.displayName || '', pn = p.portName || '';
+    const vid = p.vendorId ? parseInt(p.vendorId, 10) : NaN;
+    const pid = p.productId ? parseInt(p.productId, 10) : NaN;
+    const usb = isFinite(vid);
+    const bt = !usb && (/^[0-9a-f]{2}([:-][0-9a-f]{2}){5}$/i.test(pn) || /bluetooth|\bspp/i.test(disp));
+    const com = /^COM\d+$/i.test(pn) || /^\/dev\//.test(pn) ? pn : '';
+    let name = disp || pn || ('Anschluss ' + p.portId);
+    if (com && name.indexOf(com) < 0) name += ' (' + com + ')';
+    const hex = function (n) { return ('000' + n.toString(16).toUpperCase()).slice(-4); };
+    const detail = [
+      usb ? (USB_CHIPS[vid] || 'USB') : (bt ? 'Bluetooth - keine CNC-Steuerung' : ''),
+      com ? '' : pn,
+      usb && ('VID ' + hex(vid)), isFinite(pid) && ('PID ' + hex(pid)),
+    ].filter(Boolean).join('  -  ');
+    return { portId: p.portId, name: name, detail: detail, rank: usb ? 0 : (bt ? 2 : 1) };
+  }).sort(function (a, b) { return a.rank - b.rank; });
+}
+
 // Electron bringt keinen Port-Auswahldialog mit (anders als Chrome):
 // navigator.serial.requestPort() loest 'select-serial-port' aus, die Auswahl
 // muessen wir selbst anzeigen. Siehe grbl.js.
@@ -224,16 +259,7 @@ function setupSerial(session, parent) {
       cb(portId || '');
     };
 
-    ipcMain.handle('serial:list', function () {
-      return portList.map(function (p) {
-        return {
-          portId: p.portId,
-          name: p.displayName || p.portName || ('Anschluss ' + p.portId),
-          detail: [p.portName, p.vendorId && ('VID ' + p.vendorId), p.productId && ('PID ' + p.productId)]
-            .filter(Boolean).join('  -  '),
-        };
-      });
-    });
+    ipcMain.handle('serial:list', function () { return describePorts(portList); });
     ipcMain.on('serial:pick', function (_e, id) { finish(id); });
 
     win.on('closed', function () { finish(''); });

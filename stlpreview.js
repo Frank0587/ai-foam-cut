@@ -15,6 +15,7 @@
  *     Teil wählt man in der Vorschau das Format: 3MF (EINE Datei, jedes Teil ein eigenes Objekt mit
  *     Namen — Slicer behalten die Teile getrennt) oder STL (eine Datei je Teil, Ordner-Dialog).
  *     opt.name = Dateiname der 3MF (sonst gemeinsamer Anfang der Teilnamen).
+ *     opt.fmt = '3mf' | 'stl': Format vorwählen (sonst zuletzt gewähltes); mit '3mf' auch für EIN Teil.
  *   - App.make3MF(list): 3MF-Datei (ArrayBuffer) aus [{ name, v | data }].
  *
  *   Ansicht: Z oben (Druckerkonvention), orthografisch, WebGL2 (Rückfall 2D).
@@ -346,13 +347,16 @@
   }
   function saveLabel() {
     const n = V.files.length;
-    dom.save.textContent = n < 2 ? '💾 ' + T('Speichern…') : V.multi && V.fmt === '3mf' ? '💾 ' + T('Als 3MF speichern…') + ' (' + n + ' ' + T('Teile') + ')' : '💾 ' + n + ' ' + T('Dateien speichern…');
+    dom.save.textContent = V.multi && V.fmt === '3mf' ? '💾 ' + T('Als 3MF speichern…') + (n > 1 ? ' (' + n + ' ' + T('Teile') + ')' : '')
+      : n < 2 ? '💾 ' + T('Speichern…') : '💾 ' + n + ' ' + T('Dateien speichern…');
   }
-  function open(list, multi) {
+  // fmt ('3mf' | 'stl', optional): vorgewählte Format-Auswahl, z. B. vom Knopf „… als 3MF exportieren“.
+  // Mit fmt '3mf' gibt es die Formatwahl auch für ein einzelnes Teil.
+  function open(list, multi, fmt) {
     build();
-    V.multi = !!multi && list.length > 1;
+    V.multi = !!multi && (list.length > 1 || fmt === '3mf');
     if (V.multi) {
-      let f = '3mf'; try { f = localStorage.getItem('hw_multiFmt') || '3mf'; } catch (e) {}
+      let f = fmt || '3mf'; if (!fmt) try { f = localStorage.getItem('hw_multiFmt') || '3mf'; } catch (e) {}
       V.fmt = f === 'stl' ? 'stl' : '3mf';
       dom.fmt.innerHTML = '';
       [['3mf', T('3MF – eine Datei, Teile getrennt')], ['stl', T('STL – eine Datei je Teil')]].forEach(([v, t]) => { const o = document.createElement('option'); o.value = v; o.textContent = t; dom.fmt.appendChild(o); });
@@ -411,8 +415,8 @@
     if (!list.length) return;
     const buf = it => it.data != null ? it.data : stlBinary(it.v || it.mesh.v);
     return enqueue(async () => {
-      if (!(await open(list, true))) return;
-      if (list.length === 1) { await rawDownload(list[0].name, buf(list[0]), 'model/stl', which); return; }
+      if (!(await open(list, true, opt.fmt))) return;
+      if (list.length === 1 && V.fmtUsed !== '3mf') { await rawDownload(list[0].name, buf(list[0]), 'model/stl', which); return; }
       if (V.fmtUsed === '3mf') {
         const nm = (opt.name || commonName(list)).replace(/\.(stl|3mf)$/i, '') + '.3mf';
         await rawDownload(nm, make3MF(list), 'model/3mf', which); return;

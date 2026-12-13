@@ -4,6 +4,216 @@ Alle nennenswerten Änderungen an **AI Foam Cut** werden hier dokumentiert.
 Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/).
 Neueste Einträge oben.
 
+## [Unveröffentlicht]
+
+### XFOIL: Quellcode liegt bei (2026-12-13)
+- Der Quellcode von XFOIL 6.99 liegt jetzt als `XFOIL/xfoil6.99.tgz` im Repo (unverändert von der MIT-Seite). Der Lizenzhinweis nennt GPL Version 2 oder später.
+
+### Rumpf: geglättetes Umwandeln näher am Netz – keine Hohlkehlen, Grate oben und unten (2026-12-10)
+- **Keine Hohlkehle mehr in den Spanten** (Rumpfboot und Leitwerksträger): Wo der Querschnitt im Netz konvex ist, bleibt auch der Spant konvex.
+  - Vorher konnte das Glätten neben dem Grat eine Hohlkehle erzeugen, und die Rumpfröhre fiel oben ein.
+- **Grat oben und unten bleibt erhalten:** An der Mittelebene hält sich das Glätten enger an das Netz. Der Knoten neben dem Grat liegt an dessen Ende (höchstens 2,5 mm entfernt).
+  - Beim Libelle-Test liegt der Grat oben und unten in den ersten 5 mm höchstens etwa 0,2 mm neben dem Netz. Vorher waren es bis 0,6 mm, und der Kiel war nur halb so scharf.
+  - Oben bleibt der Grat spitzer als unten, wie im Original.
+- **Näher am Netz:** Wo nötig kommen mehr Spanten dazu (höchstens 36), die Knoten liegen je Spant passend zu dessen Form.
+  - Libelle mit Glätten 0,3 mm: größte Abweichung zwischen den Spanten 0,36 mm, vorher 0,57 mm.
+- **Nasenspitze:** Die Spitze wird eigens gemessen; vorher begann die Messung erst bei 0,2 % der Länge.
+  - Der Nasenpunkt sitzt auf der Spitze, das erste Stück der Umrisse ist rund. An der Nase kommen bei Bedarf kleine Spanten dazu.
+  - Libelle: Die Unterkante lag 1 mm hinter der Spitze 2,4 mm zu hoch, jetzt in den ersten 2 mm höchstens etwa 0,7 mm daneben. Die gemeldete größte Abweichung sinkt von 1,62 auf 0,75 mm.
+- **Behoben:** Spanten mit sehr kurzen Segmenten am Grat bekamen beim Speichern einen kleinen Knick, weil die Griffe zu grob gerundet wurden.
+
+### Rumpf: Netzfehler beim Umwandeln nicht übernehmen – Spanten und Umrisse glätten (2026-12-09)
+- **Neu im Dialog „Grundkörper umwandeln“ und in der 3D-Bearbeitung (Gruppe „An „Rumpf“ übergeben“): Abschnitt „Netzfehler nicht übernehmen (glätten)“.**
+  - Je eine zulässige Abweichung für Spanten und für die Umrisse (Seiten-/Draufsicht): aus, 0,1 … 2 mm, empfohlen 0,3 mm.
+  - Wellen, Facetten und Stufen des Netzes, die kleiner sind, fallen weg. Eine Krümmungsumkehr bleibt nur, wo die Form sie braucht, z. B. die Hohlkehle neben einer Kante.
+- **Spanten krümmungsstetig:** Die Krümmung geht an den Knoten ohne Sprung weiter und verläuft auch zwischen den Knoten ruhig. Der Krümmungskamm in der Spantansicht zeigt keine Spitzen mehr an jedem Knoten.
+  - Verrundete Kanten oben und unten an der Mittelebene (Rumpfrücken, Kiel) bleiben als saubere Kante erhalten, ohne Kerbe.
+- **Weniger Knoten je Spant:** Ein Knoten mehr kommt nur dazu, wenn er die Querschnitte deutlich besser trifft. Mit Glättung liegen die Knoten nach der Krümmung verteilt, dichter an Kanten.
+- Bei „Vorne parametrisch bis X“ richtet sich die Knotenzahl nur nach dem parametrischen Teil; dahinter folgt die Feinform ohnehin genau dem Netz.
+- **Umrisse geglättet:** Ober-/Unterkante und halbe Breite werden im Rahmen der Abweichung ausgeglichen. Absätze bleiben scharf, z. B. am Haubenausschnitt.
+- **Behoben:**
+  - Spantansicht: Der gespiegelte Krümmungskamm der linken Hälfte zeigte nach innen und wirkte gezackt. Dadurch sah der Spant unsymmetrisch aus.
+  - Spanten bekamen beim Umwandeln an der Mittelebene eine kleine Delle oder Beule, wenn der Umriss etwas neben dem Netz lag. Der Querschnitt wird jetzt als Ganzes auf die Umrisse gestreckt.
+  - Bei manchen Spanten nahe der Rumpfspitze entstanden ungültige Werte (Abweichung 57 bis 86 mm, springende Dickenlinie).
+- Umwandeln geht schneller: beim Libelle-Test etwa 23 s statt 53 s.
+
+### Rumpf: maßstäblich skalieren – auf Länge Nase–Heck oder um einen Faktor (2026-12-09)
+- **Neu in „Vorlagen & Hauptmaße“ (Reiter „Rumpf“): Abschnitt „Maßstäblich skalieren (alle Achsen)“.**
+  - „Länge Nase–Heck (mm)“: neue Länge eintragen, der ganze Rumpf wird in Länge, Höhe und Breite um denselben Faktor vergrößert oder verkleinert.
+  - „Faktor (1 = unverändert)“: z. B. 1,25 = 25 % größer (Maßstab 1:5 → 1:4), 0,8 = 20 % kleiner.
+  - Der Nullpunkt bleibt (die Rumpfspitze liegt normalerweise bei X = 0).
+- **Mitskaliert werden:**
+  - Umrisse, Spanten, Sprungstellen (das Spantpaar bleibt 1 mm hintereinander) und Fixierungen (bleiben wirksam).
+  - Kabinenhaube, Seiten- und Höhenleitwerk, Tragflächen- und V-Leitwerksanschluss (auch die Projektion der Anformung), Rumpfboot mit Leitwerksrohr.
+  - Grundkörper aus dem Netz und Grundform + Feinform (Netz-Maßstab, Korrekturen, „parametrisch bis X“, ausgeblendete Bereiche).
+  - Hintergrundbilder (auch die eigenen Spantbilder) und die Schnittlage.
+  - Die Lagen in „Antrieb & Akkus“, „3D-Druck“, „Rumpf Spanten“ (Beplankungsfelder, Kabinenhaube von Hand, Servobretter) und „Rumpf Schnittspanten“ (Schnittlagen, Ausschnitte; nur mit Quelle „Rumpf“).
+- **Bleiben gleich:** Kaufteile (Motor, Getriebe, Akkus, Fädelrohre, Servos), Brett- und Spantdicken.
+  - Ebenso die Fertigungsmaße: Haubenstärke, Sicke, Haubenrahmen, Spiel, Rohr-Wandstärke und Steckungsbohrungen (Ø, Tiefe).
+  - Mit dem Häkchen „Fertigungsmaße mitskalieren“ werden diese Fertigungsmaße auch mit dem Faktor skaliert.
+- Strg+Z im Reiter „Rumpf“ nimmt die Skalierung zurück. Die Lagen in „Rumpf Spanten“ und „Rumpf Schnittspanten“ gehen dort jeweils mit Strg+Z im eigenen Reiter zurück.
+- Die bisherigen Felder heißen jetzt „Einzeln strecken (nur eine Achse)“. „Länge Nase–Heck, nur X“ streckt wie bisher nur in X.
+- Auch im Grundkörper-Modus (Netz 1:1) gibt es Länge + Faktor. Dort werden jetzt auch Hintergrundbilder und die Folgereiter mitgenommen.
+- Geprüft: Außenmaße genau × Faktor. Volumen × Faktor³ auf 0,005 % (mit Anformungen bis 0,1 %, weil die Anformungsrechnung einige feste mm-Werte enthält). Grundkörper exakt. Feinform bis 0,013 mm (Rundung).
+
+### Rumpf: Teilen für den 3D-Druck mit Kanälen für Fädelrohre (2026-12-06)
+- **Neue Gruppe „3D-Druck: Teilen & Rohre“ im Reiter „Rumpf“** (neues Modul `rproDruck.js`, Funktion „rproDruck“ im Build-Tool).
+- **Trennstellen** liegen immer senkrecht zur Rumpfachse. Die Lage wird in mm ab Rumpfspitze eingegeben oder in Seiten- und Draufsicht am magentafarbenen Griff verschoben.
+  - „gleichmäßig teilen“ teilt in eine gewählte Anzahl gleich langer Teile.
+  - „nach Druckhöhe teilen“ wählt so wenige Teile wie möglich, die stehend in den Druckraum passen.
+  - Druckraum X/Y/Z einstellbar. Zu große Teile sind orange markiert.
+- **Rohrkanäle** für Rundrohre und Vierkant-/Rechteckrohre, beliebig viele.
+  - Einstellbar: Eckradius, Drehung im Querschnitt, Lage Y/Z, Anfang und Ende ab Rumpfspitze, auch als Paar links/rechts (±Z).
+  - Die Rohre laufen immer parallel zur Rumpfachse, also senkrecht durch jede Trennfläche. So lassen sich die Teile auf die Rohre auffädeln.
+  - Kanal = Rohrmaß + Spiel. An jeder Trennfläche offen, am Rohrende ein Sackloch.
+- **Passprüfung je Querschnitt** mit einstellbarer Mindestwand zur Außenhaut (Standard 1,2 mm).
+  - Passt der Kanal nicht über die ganze Länge, wird er auf den längsten passenden Abschnitt gekürzt; der Rest ist rot markiert.
+  - Erkannt und gemeldet: Rohre, die sich überschneiden, und Rohre, die ganz in einem Teil liegen.
+  - „so lang wie möglich“ setzt Anfang und Ende auf den längsten passenden Abschnitt. „mittig in den Querschnitt“ setzt die Höhe auf die Mitte des Querschnitts.
+- **Darstellung** in Seiten-, Draufsicht, Spant-/Schnittansicht (Loch + Mindestwand) und 3D: Rumpf durchsichtig mit Rohren, Trennkonturen und Teilnummern. „Teile auseinander“ zeigt die echten Druckteile als Explosionsdarstellung.
+- **STL je Teil** („Alle Teile als STL…“ oder einzeln) als geschlossener Körper mit echten Kanälen. Wände und Füllung macht der Slicer.
+  - Lage im STL: stehend mit der größeren Trennfläche auf dem Druckbett, oder in Einbaulage.
+  - Vor dem Speichern werden offene Kanten geprüft.
+  - Getestet am Beispielrumpf (1081 mm, 5 Teile, 4 Rohrkanäle, auch gedreht und als Paar): alle Teile ohne offene Kante; die Volumen ergeben zusammen den Rumpf minus die Kanäle.
+- Englische Übersetzung der neuen Texte ergänzt.
+
+### Rumpf: Seiten-, Drauf- und Spantansicht ohne Hänger – 3D-Netz erst beim Wechsel auf 3D (2026-12-06)
+- **Änderungen in Seitenansicht, Draufsicht und Spantansicht rechnen kein 3D-Netz mehr.** Dort werden nur Linien, Querschnitte und Begrenzung neu berechnet. Das 3D-Netz entsteht erst beim Wechsel auf „3D“, „3D oben“ oder „Schnitt“.
+  - Exporte (STL, DXF-Schnitte, Formen, Spantrahmen) und die anderen Rumpf-Reiter rechnen das Netz bei Bedarf selbst.
+- **Libelle mit Haube, Grundkörper 3000 Querschnitte, 3,8 Mio. Dreiecke:**
+  - Eine Korrektur in der Seitenansicht dauert 0,1–0,2 s statt rund 5 s, das Ziehen bleibt flüssig.
+  - Umschalten zwischen Seite, Draufsicht und Spant dauert 0,1–0,2 s statt rund 5 s.
+  - Feinform: 0,6 s je Änderung. Rein parametrisch: 0,2 s.
+- **Die weiße Ist-Kontur der Feinform ist in den 2D-Ansichten etwas gröber abgetastet.** Am Fuß des Seitenleitwerks weicht sie bis 1,4 mm ab. Die 3D-Ansicht ist exakt.
+- **Nebenbei behoben:**
+  - Im Grundkörper-Modus rechnete die Seitenleiste nach jeder Änderung das ganze Modell ein zweites Mal. Eine Änderung in 3D dauert jetzt 5,3 statt rund 10 s.
+  - Die Seitenleisten der Reiter „Rumpf Spanten“, „Rumpf Schnittspanten“, „Rumpf Formenbau“ und „Cockpit“ wurden bei jedem Aufbau der Seitenleiste mitgebaut, auch in anderen Reitern. Jedes Mal wurde dafür das volle Rumpfmodell geholt. Jetzt entstehen sie erst beim Öffnen ihres Reiters.
+
+### Rumpf: Grundkörper umwandeln – vorne parametrisch bis X, dahinter Freiform (2026-12-06)
+- **Neuer Dialog „Grundkörper umwandeln“** hinter beiden Knöpfen „In Grundform + Feinform umwandeln…“ und „In parametrischen Rumpf umwandeln…“. Drei Wege zur Wahl:
+  - **Ganzer Rumpf parametrisch:** Umrisse und Spanten als Näherung, wie bisher.
+  - **Vorne parametrisch bis X, dahinter Freiform:** Von der Rumpfspitze bis X besteht der Rumpf nur aus der Grundform (Umrisse + Spanten, frei änderbar). Dahinter bleiben Rumpfheck, Übergang und Seitenleitwerk Freiform, genau wie im Netz. X (mm ab Rumpfspitze) und die Länge des Übergangs (Standard 40 mm) werden direkt im Dialog eingegeben. Vorschlag für X: 150 mm vor der Nase des erkannten Seitenleitwerks.
+  - **Überall Freiform (Grundform + Feinform):** unbearbeitet genau das Netz, wie bisher.
+- Bisher ließ sich „Parametrisch bis X“ erst nach der Umwandlung in der Gruppe „Feinform (Netz)“ einstellen. Dort lassen sich Grenze und Übergang weiterhin ändern. In Seiten- und Draufsicht markiert eine gestrichelte Linie die Grenze.
+- Libelle mit Haube, X = 1180 mm: Umwandlung in 13 s. Ab 1220 mm ist der Rumpf exakt das Netz, vorne weicht die Grundform bis 1,6 mm ab.
+- Englische Übersetzung der neuen Texte ergänzt.
+
+### 3D-Bearbeitung: Zu einem Modell verschmelzen (nahtlos), „Lücke füllen“ randgenau (2026-12-06)
+- **Neu in „Zusammensetzen“: „Zu einem Modell verschmelzen (nahtlos)“.** Rumpfteile, Haube und gefüllte Lücken (gewählte, sonst alle sichtbaren Körper, Negativformen nicht) werden ein einziger geschlossener Körper.
+  - Die Außenhaut wird Querschnitt für Querschnitt neu aufgebaut: je Schnitt die gemeinsame Außenkontur aller Teile, immer gleich viele Punkte, dicht dort, wo sich die Form ändert.
+  - Teilgrenzen, Flächennähte, Berührflächen, Überlappungen und kleine Netzlöcher kommen im neuen Netz nicht mehr vor. Sie zeichnen sich nicht ab und wirken auf nichts Späteres (Rumpf, Formenbau, Export).
+  - Einstellbar ist die **Genauigkeit** (Standard 0,05 mm). Stufen und Spalte an den Teilestößen, die kleiner sind, verschwinden.
+  - Gilt für symmetrische Körper (Achsen wie unter „An Rumpf übergeben“). Nur die Außenhaut: Kanäle und Bohrungen innen fallen weg. Ergebnis ist ein Netz, keine CAD-Flächen. Strg+Z geht zurück.
+  - Libelle 1:5 (R1–R6, R7 entfernt, Lücke zum Seitenleitwerk gefüllt): ein geschlossener Körper, 402 000 Dreiecke, Abweichung höchstens 0,05 mm, rund 20 s.
+- **Kabinenhaube bleibt erhalten – beim Verschmelzen und bei „Netz 1:1 an Rumpf übergeben“.** Nach „Vereinen“ unter „Komplexe Formen“ fiel die Haube in vielen Querschnitten weg (die gemeinsame Außenkontur begann an einer Stelle im Inneren). Jetzt bleibt nur die äußere Grenze des Modells:
+  - Hohlraum unter der Haube, Haubenunterseite und feine Spalte zwischen Haubenfuß und Rumpf fallen weg.
+  - Eine Haube, die mit Luft über dem Rumpfrücken liegt, wird außen herum angeschlossen.
+  - Doppelt liegende Schleifen an der Haubenkante (Reste der Vereinigung) werden entfernt.
+- **Gleichmäßigere Punktverteilung je Querschnitt, deutlich weniger Querschnitte.** Facetten-Zickzack, µm-Schleifen und Falten aus Splitterdreiecken verschoben die Punkte zwischen benachbarten Schnitten um bis zu 90 mm (Schein-Formsprünge, verdrehte Streifen).
+  - Libelle mit Haube: 2072 statt 3847 Querschnitte, 1,67 statt 2,38 Mio. Dreiecke.
+  - Libelle R1–R6: 624 statt 1105 Querschnitte.
+- **Meldungen genauer:** „Teile ohne Verbindung zur Symmetrieebene“ nur noch bei Teilen, die über mindestens 0,5 mm Länge abgetrennt sind, nicht mehr für Splitter am Einsatz des Seitenruders. Formteile, die abrupt einsetzen und wegen der Querschnittsgrenze nicht ganz eingegrenzt wurden, heißen jetzt „Formsprung“ statt „Abweichung zum Netz“.
+- **„Netz 1:1 an Rumpf übergeben“: bis zu 3000 statt 1500 Querschnitte.** Netze mit vielen abrupt einsetzenden Kanten werden genauer. Libelle mit Haube bei 0,02 mm: höchstens 0,10 statt 0,16 mm Abweichung, abseits der Kanten höchstens 0,03 mm. Übernahme und Aufbau dauern dafür länger (16 s statt 5 s, Neuaufbau rund 6 s statt 3 s).
+- **„Lücke füllen (tangential)“ trifft den Rand jetzt genau.**
+  - Ecken im Rand (z. B. stumpfe Endleiste) werden als Ecken der Füllfläche übernommen. Vorher schwang der Rand dort über, um bis zu 0,17 mm.
+  - Die Punktzahl steigt automatisch, bis der Füllrand höchstens 0,005 mm von der Kante abweicht.
+  - Libelle Leitwerkssockel: Randabweichung 0,004 mm statt 0,17 mm, Knick zur Seitenfläche im Mittel 0,1°, höchstens 2,5° an der Profilnase (vorher bis 7–9°).
+- Englische Übersetzung der neuen Texte ergänzt.
+
+### Rumpf: Antrieb & Akkus einpassen (2026-12-06)
+- **Neue Gruppe „Antrieb & Akkus“** im Reiter „Rumpf“ (eigenes Modul rproAntrieb.js, Funktion „rproAntrieb“ im Build-Tool). Prüft, ob Motor, Getriebe, Akkus und Einbauteile in den Rumpf passen. Der Rumpf selbst ändert sich nicht.
+- **Brushless-Motor am Motorspant, parametrisch:**
+  - Innenläufer oder Außenläufer (drehende Glocke mit eigenem Freiraum), wahlweise mit Planetengetriebe (Getriebeantrieb).
+  - Welle, Spinner (Ø 0 = Rumpfquerschnitt am Spant) und Motorkabel: Anzahl, Ø mit Isolierung, Abgang hinten in Achsrichtung oder seitlich (Lage am Umfang, Abstand vom hinteren Motorende), dazu **wie weit das Kabel heraussteht**.
+  - Vorlagen mit Anhaltswerten (Innenläufer Ø 20/28/37 mit Getriebe, Außenläufer Ø 28 mit Getriebe, Ø 37 direkt, Ø 42 vor dem Brandschott).
+- **Motorspant:** Lage als Abstand von der Rumpfspitze, Dicke, Kontur = Rumpfquerschnitt minus Wandstärke. Motorsturz und Seitenzug kippen Spant und Achse. Einbau hinter dem Spant (Segler) oder vor dem Spant (Brandschott). Knopf „Spant an die Stelle, wo Motor/Getriebe gerade hineinpassen“. In Seiten- und Draufsicht am Griff längs verschiebbar.
+- **Akkus und Einbauteile frei verschiebbar:** LiPo (Quader mit gerundeten Kanten), Rundzellen (AAA, AA, Sub-C, 18650, 21700 als Stange, flach oder Block), Quader für Regler und Empfänger, mit Vorlagen. Lage, Höhe, seitlich, Neigung; in Seiten- und Draufsicht am blauen Griff ziehen (Strg = nur längs). Kopieren, „mittig in den Rumpf“, „Schnitt hier“.
+- **Passprüfung:** jeder Punkt gegen die um die Wandstärke nach innen versetzte Rumpfhaut, dazu die Teile untereinander (Akku gegen Motor, Kabel und Spant, Akkus gegeneinander). Rot = stößt an, orange = enger als der Mindestabstand. Die Liste in der Seitenleiste nennt je Teil die Luft zur Wand und den Rumpfquerschnitt am Motorspant (außen/innen).
+- **In allen Ansichten:** Seiten- und Draufsicht (Umriss, Innenwand gestrichelt, Motorachse, Berührpunkte, Beschriftung mit Abstand), Spant- und Schnittansicht sowie freie und schräge Schnitte (Querschnitt der Teile), 3D mit Schaltern „Antrieb & Akkus“ und „Rumpf durchsichtig“. Auch im Grundkörper-Modus (Netz 1:1). Mit Strg+Z rückgängig, wird im Projekt gespeichert.
+- Englische Übersetzung der neuen Texte ergänzt.
+
+### Rumpf: Netz-Rumpf parametrisch ohne Qualitätsverlust – Grundform + Feinform (2026-12-06)
+- **Neu beim Grundkörper (Netz 1:1): „In Grundform + Feinform umwandeln…“.** Umrisse und wenige Spanten werden eingepasst (Grundform). Ein Seitenleitwerk im Netz wird erkannt, abgetrennt und als freier Umriss mit Profil aus dem Netz eingepasst. Der Rest bis zum Netz bleibt als **Feinform** erhalten. Unbearbeitet ist der Rumpf damit genau das Netz (Libelle R1–R8: höchstens 0,001 mm).
+- **Bearbeiten wie einen parametrischen Rumpf:** Änderungen an Umrissen, Spanten und Leitwerk nehmen die Feinform mit. Sie wird mit der Länge gestreckt und je Querschnitt mitverschoben, am Leitwerk mit der Tiefe skaliert.
+- **Neue Gruppe „Feinform (Netz)“** in der Seitenleiste:
+  - Schalter „Feinform Rumpf“ und „Feinform Leitwerk“: aus = nur die Grundform, zum Vergleich oder zum Glätten.
+  - Tabelle „Bereiche nur Grundform“ (von X, bis X, weicher Übergang).
+  - **„Parametrisch bis X (mm ab Rumpfspitze)“** mit **„Übergang zur Freiform“**: Von der Nase bis X ist der Rumpf rein parametrisch (Grundform, glatt), dahinter Freiform (Grundform + Feinform), dazwischen weich überblendet. In Seiten- und Draufsicht als gestrichelte Linie „parametrisch | Freiform“.
+  - Knöpfe „Zurück zum Grundkörper“ und „Feinform entfernen“, beides mit Strg+Z zurück.
+- **Analyse „Abweichung“** zeigt jetzt auch am Leitwerk, wie weit eine Änderung gegenüber dem Netz verschiebt. Die Info nennt die größte Verschiebung („unverändert: Form = Netz“).
+- **Feine Netze (über 500 000 Dreiecke) mindestens zehnmal genauer:**
+  - Zwischen den Querschnitten weicht der Rumpf im Mittel 0,016 mm ab (bisher 0,07 mm), bei 90 % der Abschnitte höchstens 0,026 mm (bisher 0,3 mm). Keine Dellen mehr im Zebra-Bild.
+  - Querschnitte werden nach Abweichung × Abstand verteilt. So verbrauchen echte Formsprünge im Heck (Querbohrung im Leitwerkssockel, Sockelnase) nicht mehr fast alle Querschnitte.
+  - Zickzack aus µm-kurzen Strecken (Splitterdreiecke an Flächennähten) verschiebt die Punkte eines Querschnitts nicht mehr um Millimeter.
+  - Aneinanderliegende CAD-Teile (deckungsgleiche Flächen, Spalte von Bruchteilen eines µm, z. B. Leitwerkssockel auf dem Heckkonus) und kleine Löcher im Netz (bis 2 mm) erzeugen keine Schlitze und Schein-Sprünge mehr.
+  - Ein Zacken an der Achse ließ einzelne Querschnitte des Heckkonus flach auf die Achse fallen. Das ist behoben.
+- **Schneller:** Ziehen in Seiten- und Draufsicht nutzt das letzte 3D-Netz (neu beim Loslassen). Die Umwandlung baut das Modell nicht mehr doppelt, und der alte Stand bleibt nicht im Speicher (bisher 80–95 s, jetzt rund 20 s bei 575 000 Dreiecken).
+- Englische Übersetzung der neuen Texte ergänzt.
+
+### Tragflächenständer: Stützen in Trapezform (2026-12-05)
+- Neuer Abschnitt **„Trapezform“** in der Gruppe „Stützen“ mit **„Unten eingerückt vorne“** und **„Unten eingerückt hinten“** (mm, 0 = senkrecht wie bisher). Die Stütze wird nach unten schmaler. So passen zwei Stützen gegeneinander gedreht dichter aufs Druckbett, und sie brauchen weniger Material.
+- Die Schräge reicht vom Boden bis unter den Hakenarm (ohne Haken bis 5 mm unter die Auflage); darüber bleibt die Stirnseite senkrecht. Im Schlitz der Fußplatte bleibt die Stütze senkrecht.
+- **Fußplatte und Schlitz** sind nur noch so lang wie die schmale Unterseite plus Rand und damit deutlich kürzer (LS3-17 mit 85/100 mm: 80 statt rund 290 mm).
+- **Erleichterungslöcher** folgen der Form: Die Streben laufen von der schmalen Unterseite zum breiten Obergurt, die Felder an den Schrägen halten den vollen Rand ein.
+- Grenzen mit Hinweis: Unten bleiben mindestens 15 mm. Die Schräge hält mindestens 2 mm Abstand zur Auflage. Ist sie flacher als 60° zur Senkrechten (z. B. weil die Haken tief sitzen), kommt der Hinweis, die Haken höher zu setzen.
+- In der Info steht je Stütze die Länge unten und die Einrückung. Die Maßlinie der Innenkanten sitzt an der schmalen Unterseite.
+
+### Rumpf: Netz aus der 3D-Bearbeitung 1:1 als Rumpf übernehmen und dort bearbeiten (2026-12-05)
+- **Neu in der 3D-Bearbeitung** (Gruppe An „Rumpf“ übergeben): Knopf **„Netz 1:1 an Rumpf übergeben“** mit Wahl der Hälfte (+/− Seite der Symmetrieebene). Das Netz selbst wird der Rumpf – ohne Näherung durch Umrisse und Spanten. Jeder Querschnitt wird exakt aus dem Netz geschnitten; überlappende Körper (z. B. Rumpf + Haube) werden zur äußeren Hülle vereinigt. Der bisherige Weg „Ableiten als Umrisse + Spanten (Näherung)“ bleibt daneben bestehen.
+- **Genauigkeit einstellbar (Standard 0,02 mm):** Punkte je Querschnitt und Zahl der Querschnitte werden so gewählt, dass der Rumpf höchstens so weit vom Netz abweicht. Dichter wird es nur dort, wo sich die Form schnell ändert. Die Seitenleiste nennt die erreichte Abweichung und die Stellen, an denen ein Teil abrupt beginnt oder endet (z. B. die Stirnfläche eines Leitwerks).
+- **Bearbeiten über Korrekturen, ohne Korrektur bleibt die Form exakt das Netz:**
+  - **Umriss-Korrekturen** für Oberkante, Unterkante, halbe Breite und Dickenlinie in Seiten- und Draufsicht: Doppelklick auf eine Linie setzt eine Korrektur, Kreis ziehen = Lage und Betrag, Dreiecke = Einflussbereich. Sie läuft krümmungsstetig aus; überlappende Bereiche ergeben eine glatte Kurve. Der Querschnitt folgt oberhalb der Dickenlinie der Oberkante, darunter der Unterkante.
+  - **Spantlagen und Spant-Korrekturen:** Doppelklick neben die Umrisse setzt eine Spantlage. In der Spantansicht verschiebt man Punkte des Querschnitts (Δy, Δz), mit Reichweite längs des Umfangs. Längs X wird die Verformung über den Bereich der Spantlage überblendet. Spantlagen sind zugleich die Spanten für „Rumpf Spanten“, Formenbau und Spantkonturen.
+  - Alle Werte auch als Tabellen in der Seitenleiste; Länge, größte Höhe und größte Breite skalieren den ganzen Rumpf samt Korrekturen.
+- **Analyse „Abweichung“ in der 3D-Ansicht:** Färbt den Rumpf nach der Verschiebung gegenüber dem Original (weiß = unverändert, rot = nach außen, blau = nach innen).
+- **„In parametrischen Rumpf umwandeln …“** leitet bei Bedarf Umrisse und Spanten ab (Näherung). Danach gelten wieder alle Werkzeuge des parametrischen Rumpfs. **„Grundkörper entfernen“** kehrt zum bisherigen Rumpf zurück; beides geht mit Strg+Z zurück.
+- Das Netz wird im Projekt mitgespeichert. „Rumpf Spanten“, „Rumpf Formenbau“, „Rumpf Schnittspanten“, Cockpit und „Flugzeug gesamt“ arbeiten damit wie mit jedem Rumpf. Das STL des Rumpfs ist geschlossen.
+- **Zusammengesetzte Rümpfe (z. B. Rumpf + Kabinenhaube ohne Unterseite):** Offene Schalen wie eine Haube werden über ihren freien Rand geschlossen und dann mit dem Rumpf vereinigt. Vorher fiel die Haube in fast der Hälfte der Querschnitte weg (gestreifte Haube in der 3D-Ansicht).
+- Liegt ein Haubenrand nur Bruchteile eines Millimeters neben der Rumpfhaut, entstehen dort keine Schein-„Formsprünge“ und verdrehten Streifen mehr; die Form bleibt exakt.
+- Wird die Grenze von 1500 Querschnitten erreicht, nennt die Seitenleiste das jetzt mit Hinweis (Genauigkeit etwas gröber wählen).
+- Beim Laden eines Projekts erscheint nicht mehr kurz die Meldung „Netz des Grundkörpers fehlt“.
+- Englische Übersetzung der neuen Texte ergänzt.
+
+### Tragflächenständer: Abstand der Stützen-Innenkanten zum Ausrichten (2026-12-05)
+- **Lage der Stützen = Innenkante:** „Abstand ab Wurzel“ heißt jetzt **„Innenkante ab Wurzel“**. Die Plattendicke wächst von der Innenkante nach außen. Eine dickere oder dünnere Stütze ändert also den Abstand zwischen linker und rechter Stütze nicht. Bisher bezog sich der Wert auf die Plattenmitte; bestehende Stützen rücken deshalb um die halbe Plattendicke nach außen (bei 10 mm um 5 mm). Steht eine Stütze über die Spitze hinaus, wird sie nach innen gerückt.
+- **Neues Maß „Abstand Innenkanten links–rechts“** je Stütze in der Seitenleiste. Es lässt sich auch eingeben und verschiebt dann die Stütze. Es ergibt sich aus lichtem Abstand vorne, Einrückung der Wurzel und Lage der Stütze.
+- **Maßlinie in der 3D-Ansicht:** Sie liegt vorne unten zwischen den Innenseiten der linken und rechten Stütze (auf Höhe der Fußplatten) und hat Hilfslinien an beiden Innenseiten. Bei mehreren Stützen stehen die Beschriftungen untereinander. Ein- und ausblenden lässt sie sich mit dem neuen Häkchen **„Abstand“** unten in der Ansicht.
+- In der Info: **„Innenkanten links–rechts … mm“** fett je Stütze, dazu der Abstand der Fußplatten innen. Auch die Zeichnung unten links zeigt das Maß.
+- Ist die Bohrschablone ausgeschaltet, steht der **lichte Abstand vorne** (Rumpfbreite an der Nasenleiste) jetzt in der Gruppe „Stützen“, weil er die Lage der Stützen quer zum Rumpf mitbestimmt.
+
+### Fräse/Maschine: Verbindung mit Arduino-GRBL-Steuerungen (Genmitsu 3018-PROVer) repariert (2026-11-29)
+- **Fehler:** Steuerungen mit Arduino (Genmitsu 3018/PROVer mit CH340, auch Mega 5X) starten beim Öffnen des Anschlusses neu und melden sich erst nach gut 1,5 s (am 3018 gemessen: 1,62 s). Die App wartete fest 1,5 s und schickte dann `$$`. Das ging im Bootloader verloren, seine Quittung kam nie. Danach war die ok-Zuordnung dauerhaft um eins verschoben: `$$`-Fenster leer, Nullpunkt-Fahrt, Z-Taster, Referenzfahrt und Programmlauf warteten ewig, die Fräse wirkte „nicht verbunden“.
+- **Jetzt** wartet die Verbindung auf die Begrüßung „Grbl …“ bzw. auf eine Statusantwort (`?` ab 1,5 s, für grblHAL-Boards ohne Neustart), höchstens 6 s. Danach erscheint „Verbunden (Grbl 1.1f)“, sonst ein Hinweis mit Prüfpunkten (Anschluss, Baudrate 115200, anderes Programm).
+- Kommt die Begrüßung mitten in der Sitzung (Neustart der Steuerung durch Reset-Taste oder Spannungseinbruch, nicht durch eigenen Soft-Reset), werden wartende Befehle freigegeben, statt die Zuordnung zu verschieben.
+- **Leseschleife fehlertolerant:** Leitungsfehler (Framing/Break/Overrun, z. B. beim Board-Reset oder bei falscher Baudrate) beendeten bisher das Lesen für immer; jetzt wird mit dem neuen Lesestrom weitergelesen. Bei wiederholten Fehlern kommt der Hinweis auf die Baudrate. Ein gezogenes USB-Kabel wird gemeldet.
+- **Klare Meldungen beim Öffnen:** Anschluss in AI Foam Cut schon offen (Reiter „Maschine“/„Fräse“) bzw. von einem anderen Programm belegt (Candle, UGS, LaserGRBL, Arduino-IDE) oder Bluetooth. Abbrechen der Auswahl ergibt „Kein Anschluss gewählt.“
+- **Electron-Anschlussdialog:** USB-Anschlüsse stehen oben und sind vorgewählt (bisher war z. B. ein Bluetooth-Kopfhörer vorgewählt), mit COM-Nummer im Namen („USB Serial (COM3)“) und Chip-Angabe („CH340/CH341 (z. B. Genmitsu 3018 …)“, VID/PID hexadezimal). Bluetooth-Einträge sind als „keine CNC-Steuerung“ markiert und stehen am Ende, doppelte Einträge entfallen.
+- Im Fräse-Reiter heißt die Verbindung ohne Begrüßung „GRBL“ statt des Heißdraht-Profilnamens „grblHAL“.
+
+### Rippendesigner → Nasenschablone: nur die Tiefe nach hinten in % (2026-11-28)
+- Statt „Maße in“ für alle Werte gibt es jetzt die Auswahl **„Tiefe nach hinten in“**: „mm“ oder „% der Profillänge“. In % reicht die Schablone bei jeder Rippe um diesen Anteil ihrer Sehne über das Profil (bis höchstens 95 %).
+- **Überstand vorne, Höhe, Dicke, Ziffernhöhe und Tiefe der Nummer sind immer in mm.**
+- Beim Umschalten wird der Wert mit der Sehne der Wurzelrippe umgerechnet, Rippe 1 bleibt also gleich (z. B. 25 mm bei 200 mm Sehne → 12,5 %).
+- Ältere Projekte mit „% der Profillänge“: Die Tiefe bleibt in %, Überstand, Höhe und Ziffernhöhe werden einmalig mit der Wurzelsehne in mm umgerechnet.
+- Neuer Knopf **„Nasenschablonen als 3MF exportieren“**: eine 3MF-Datei, jede Schablone ein eigenes Objekt (im Slicer einzeln verschiebbar), auch wenn es nur eine Schablone gibt. Die Vorschau öffnet mit 3MF vorgewählt, „als STL exportieren“ mit STL; umschalten lässt sich dort weiterhin.
+- Ebenso bei den Rippen: Die Gruppe heißt jetzt **„Rippen als STL / 3MF“** und hat den neuen Knopf **„Rippen als 3MF exportieren“** (jede Rippe bzw. Halbrippe ein eigenes Objekt). Auf-/Zuklapp-Zustand und Menüfarbe der Gruppe bleiben erhalten.
+- Allgemein (STL-Vorschau): `App.stlSaveMany` nimmt `opt.fmt` ('3mf' | 'stl') zum Vorwählen; mit '3mf' gibt es die Formatwahl auch für ein einzelnes Teil. Andere Module ohne `fmt` verhalten sich wie bisher.
+
+### Fräse: Anordnung auf der Platte als DXF speichern (2026-11-28)
+- In der Gruppe „Fräse: Platten & Anordnung“ gibt es den neuen Abschnitt **„DXF-Export“** mit der Schaltfläche **„Anordnung als DXF speichern…“**. Gespeichert wird, was auf der angezeigten Platte liegt (ohne aktive Platte: die Teile ohne Platte).
+- Die Koordinaten sind dieselben wie im G-Code: Plattenecke links unten = 0/0 bzw. der gewählte Nullpunkt. Format DXF R12 in mm, wie die übrigen DXF-Exporte.
+- Layer: **PLATTE** (Plattenumriss), Konturen je Operation auf **AUSSEN, INNEN, LINIE, TASCHE, INSEL, BOHRUNG**, abgeschaltete Jobs auf **INAKTIV**.
+- Optional: **„Fräsbahnen mitexportieren“** (Bahn der Werkzeugmitte auf Layer FRAESBAHN, ohne Tiefe; Bohrungen als Kreuz) und **„Teilenamen als Text“** (Layer TEXT, Name in der Mitte jedes Teils).
+- Dateiname: `<Projekt>_<Platte>_anordnung.dxf`, gespeichert über den Explorer-Dialog (Startordner für DXF).
+
+### Steghöhen → Stützrippen: Teilstücke je Rippe selbst festlegen (2026-11-28)
+- Neue Auswahl **„Teilstücke der Rippen“**: „an den Stegen schneiden“ (wie bisher) oder **„eigene Bereiche je Rippe (mm ab Nase)“**.
+- Mit eigenen Bereichen trägt man bei jeder Rippe ein, von wo bis wo die verbleibenden Teilstücke reichen, in mm ab der Nase, z. B. `0-50 75-110 120-135`. Getrennt wird mit Leerzeichen oder `;`; „bis“ und Leerzeichen um den Strich gehen auch, das Komma gilt als Dezimalzeichen. Ein leeres Feld ergibt die ganze Rippe.
+- Die Bereiche werden auf die Innenkontur der Rippe begrenzt (`0-…` beginnt an der Schale). Die Stege schneiden die Rippen dann nicht. Das Menü „Schnitt durch die Stege“, „Spiel zum Steg“ und „Teilstücke entfernen“ wird in diesem Modus ausgeblendet.
+- Unter dem Eingabefeld steht, wie weit die Rippe innen reicht und wo die Stege an dieser Rippe liegen (mm ab Nase). Überschneidet ein Teilstück einen Steg, erscheint ein Hinweis. Ebenso bei unlesbarer Eingabe, sich überlappenden Bereichen (werden zusammengefasst) und Bereichen außerhalb der Rippe.
+- „Bereiche auf alle Rippen übertragen“ kopiert die Eingabe der gewählten Rippe auf alle. Eine neu hinzugefügte Rippe übernimmt die Bereiche der gewählten.
+- Löcher, Hülsenausschnitt, Draufsicht, Profilschnitt, 3D-Ansicht und „Rippen in CAD übernehmen“ arbeiten mit den so festgelegten Teilstücken.
+
 ## [2.16] — 2026-11-27
 
 ### Reiterleiste: neue Standard-Gliederung (2026-11-27)
@@ -261,7 +471,7 @@ Neueste Einträge oben.
 - War der Draht an einer Rippe breiter als der Keil des X-Spalts (typisch: schmale Außenrippe, Abbrand nach Profillängen-Verhältnis), klappte der Abbrand-Versatz des Keils um. Ein Bein lief dann quer durchs Profil bis zur Endleisten-Verlängerung; die Außenbahn verlor Oberseite und Nase, passte nicht mehr zur Wurzelbahn, und die Portale fuhren teils ins Negative. In noch schmaleren Segmenten fiel der X-Spalt sogar stillschweigend weg.
 - Jetzt fährt der Draht an solchen Rippen auf der Mittellinie des Keils gerade bis zur Spitze und zurück. Der Spalt wird dort so breit wie der Draht (schmaler geht nicht), der Steg in der Mitte bleibt. Die Abbrand-Vorschau des X-Spalts zeichnet dieselbe Bahn.
 
-### Rückmeldungen Neil (4) — Nasenabschnitt im Rippendesigner, Taschentiefe bei Beplankung (2026-11-14)
+### Rückmeldungen Tester (4) — Nasenabschnitt im Rippendesigner, Taschentiefe bei Beplankung (2026-11-14)
 - **Kerndesign → Nasenabschnitt → „Gilt für“** (wie bei Holmen): **Ganze Tragfläche** = Wurzelwert an der Wurzelrippe, Randwert an der äußersten Rippe, dazwischen linear über die Spannweite. **Segmentgruppen** = je Gruppe (Segment von–bis) eigene Werte innen/außen, Gruppen hinzufügen/löschen; Segmente ohne Gruppe bekommen keinen Nasenabschnitt. Bisher galten Wurzel/Rand für jedes Segment neu, bei mehreren Segmenten sprang das Maß am Segmentstoß zurück. Achtung: Mehrsegment-Projekte mit Nasenabschnitt ergeben dadurch andere Maße als vorher.
 - **Rippendesigner übernimmt den Nasenabschnitt aus dem Kerndesign** (Vierkant-Tasche oder gerader Nasenabschnitt). Bisher kannte der Rippendesigner ihn gar nicht, die Rippen hatten immer die volle Nase. Kantenlänge und Tiefe je Rippe nach ihrer Lage in Tragfläche bzw. Segmentgruppe (wie der Kernschnitt), Drehung gleich. Fertigmaß ohne Drahtabbrand (Tasche = Kantenlänge + Spiel).
 - **Rippen sind bei Beplankung immer die innere Kontur** (Profil minus Beplankung): jetzt auch im Fräse-Import (nahm bisher die Außenkontur) und im CAD-Import (Layer „Rippen“). Das CAD-Häkchen „Beplankung (Kernlinie)“ heißt jetzt **„Außenkontur mit Beplankung (Bezug)“** und lädt die Außenkontur auf den Layer „Außenkontur“. Kernende (stumpf/spitz) wie im Rippendesigner eingestellt. Gilt für Vorschau (Leiste in Nennlage eingezeichnet), Rippen-STL, CAD-Import und Fräse-Import. Abschaltbar im neuen Menü **Rippendesigner → Nasenabschnitt** (erscheint nur, wenn der Nasenabschnitt im Kerndesign an ist); trifft er eine Rippe nicht, steht ein Hinweis unter der Vorschau.
@@ -282,12 +492,12 @@ Neueste Einträge oben.
 ### Scharnierausschnitt X-Spalt als ein Schnitt (2026-11-12)
 - **Form → „X-Spalt (oben + unten)“** (bei X-Spalt entfällt „Lage der Spitze“): Ein Ausschnitt ergibt das ganze X, ohne zweiten gespiegelten Ausschnitt und ohne Dreieck mit Anfahrt. Die Profilbahn selbst läuft an der Scharnierstelle schräg bis zur Mitte und schräg wieder hinaus: oben im Zug der Oberseite, unten im Zug der Unterseite. Einstellbar: Winkel vorne/hinten und **Steg in der Mitte** (Material zwischen den Spitzen, Standard 1 mm). Abbrand an der Spitze nur um den halben Spalt (nicht k/sin α), sonst blieb in der Mitte zu viel stehen. Anzeige: das X liegt im Profil (keine Dreiecke darüber hinaus).
 
-### Rückmeldungen Neil (3) — Schlitz-Abbrand, Nasenabschnitt, profilfolgende Aussparung (2026-11-12)
+### Rückmeldungen Tester (3) — Schlitz-Abbrand, Nasenabschnitt, profilfolgende Aussparung (2026-11-12)
 - **Fix Holmschlitz außen zu schmal**: Der Abbrand der Holmtaschen (Bezug „Lokale Geschwindigkeit“) setzte den größeren Taschenumfang mit dem Vorschub gleich und ließ den Anfahrschlitz weg. Tatsächlich führt der G-Code die Wurzelrippe mit dem Vorschub; ein paralleler Schlitz ist an beiden Rippen gleich lang, außen läuft der Draht dort also genauso schnell wie innen. Jetzt zählt der ganze Weg je Rippe (Tasche + Schlitz hin und zurück), die Wurzel ist der Bezug.
 - **Kerndesign → Nasenleiste**: neue Form **Gerader Nasenabschnitt**. Die Nase wird senkrecht im eingestellten Abstand (Wurzel/Rand) abgeschnitten, z. B. für eine aufgeklebte Balsa-Nasenleiste. Der Abbrand ist ausgeglichen, im selben Zug wie der Kernschnitt.
 - **Holmausschnitt**: neue Form **Profilfolgende Aussparung** (Gewichtserleichterung). Vorder- und Hinterwand senkrecht und parallel (Vorderwand = Lage, Hinterwand ab Nase in % oder mm, außen getrennt einstellbar), Ober- und Unterkante im Abstand zur Kern-Oberfläche in mm oder % der lokalen Dicke.
 
-### Fix: Rückmeldungen Neil (2) — Übersetzung, Strak, Holm-Warnung (2026-11-12)
+### Fix: Rückmeldungen Tester (2) — Übersetzung, Strak, Holm-Warnung (2026-11-12)
 - Beschreibungs-„?“ einer ganzen Karte (z. B. „Segment im Grundriss anklicken …“) hing an der ersten Beschriftung darin (Wurzelsehne) und öffnete dort scheinbar eine leere Beschreibung. Es sitzt jetzt direkt bei seiner Beschreibung.
 - Meldungen „Gespeichert:“ / „Geladen:“ (Projekt, G-Code) erscheinen auf Englisch.
 - Holme lassen sich frei benennen (Feld **Name (frei)**); der Name steht in Kopfzeile, Kerndesign, Negativdesign, Rippendesigner und Warnungen („Holm 1 · Hauptholm“). Kopfzeile auf Englisch „Spar n“.
@@ -304,7 +514,7 @@ Neueste Einträge oben.
 
 ## [2.13] — 2026-11-10
 
-### Fix: Holm „kürzester Weg“ + Rückmeldungen Neil P. (2026-11-10)
+### Fix: Holm „kürzester Weg“ + Rückmeldungen Tester (2026-11-10)
 - Holmausschnitt mit Anfahrt **Kürzester Weg**: Wurzel- und Randrippe konnten verschiedene Seiten wählen (typisch: waagrechte Steckungsröhre, Profil wird nach außen dünner). Dann wurde ein Einstich von oben mit einem von unten gemischt, und die Schnittbahn in der Nähe (z. B. die untere Gurttasche) war zerstört. Jetzt fahren beide Rippen immer von derselben Seite an, und zwar von der mit der kürzeren Gesamtanfahrt.
 - Profilbearbeitung: Wird die Dicke geändert, steht sie jetzt im Profilnamen (z. B. „NACA 0012 (11.0 %)“). Bisher hieß ein auf 11 % gebrachtes NACA 0012 weiter „NACA 0012“, und das 11-%-Profil schien verloren.
 - Maschine (Heißdraht und Fräse): **Start** grün, **Stopp/Abbruch** rot hervorgehoben.

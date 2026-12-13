@@ -42,9 +42,10 @@
     chain: { axis: 'x', gap: 0, center: true },     // aneinanderreihen
     br: { rings: 8, soft: 0.6 },                    // Teile verbinden: Zwischenringe, Weichheit (0 = gerade)
     gap: { mode: 'solid', tension: 0.35, rings: 16 }, // Lücke füllen (tangential): Ergebnis solid|face, Spannung, Zwischenringe (Netz)
+    fz: { tol: 0.05 },                              // Zu einem Modell verschmelzen (nahtlos): Abweichung der neuen Außenhaut (mm)
     exp: { fmt: 'stl', each: false },               // Ausgabe: Format, je Körper eine Datei
     occ: { q: 'mid', r: 2, ch: 1, th: 2, eTol: 0.02, eAng: 3 },   // CAD-Volumen: Darstellungsfeinheit, Rundungsradius, Fase, Wandstärke, Export-Netz (Sehnenfehler mm, Winkel °)
-    rp: { len: 'auto', up: 'auto', upSign: 'auto', nose: 'auto', nFr: 14, tol: 0.5, nodes: 10, fin: true, wing: true, canopy: false, frTol: 1.5, type: 'free', outMax: 60, glass: 1 },
+    rp: { len: 'auto', up: 'auto', upSign: 'auto', nose: 'auto', nFr: 14, tol: 0.5, nodes: 10, fin: true, wing: true, canopy: false, frTol: 1.5, type: 'free', outMax: 60, glass: 1, side: 1, smFr: 0.3, smOut: 0.3 },   // side: Hälfte für den Grundkörper (1:1)
     kh: { trim: true, hideMold: true, transp: true, alpha: 0.35 },             // Kabinenhaube aus Negativform: an Ausschnittkante beschneiden, Form danach ausblenden   // Übergabe an Rumpf
     lock: '',                                       // Ziehen mit der Maus nur entlang X/Y/Z ('' = frei / Normale)
     wire: false, edges: true, axes: true
@@ -53,7 +54,7 @@
     let c = state.cfg.meshed;
     if (!c || typeof c !== 'object') c = state.cfg.meshed = JSON.parse(JSON.stringify(DEF));
     for (const k in DEF) if (c[k] === undefined) c[k] = JSON.parse(JSON.stringify(DEF[k]));
-    for (const k of ['mv', 'rot', 'sc', 'st', 'fc', 'mate', 'chain', 'br', 'exp', 'occ', 'gap', 'rp', 'kh']) for (const q in DEF[k]) if (c[k][q] === undefined) c[k][q] = DEF[k][q];
+    for (const k of ['mv', 'rot', 'sc', 'st', 'fc', 'mate', 'chain', 'br', 'exp', 'occ', 'gap', 'fz', 'rp', 'kh']) for (const q in DEF[k]) if (c[k][q] === undefined) c[k][q] = DEF[k][q];
     return c;
   }
 
@@ -531,10 +532,132 @@
     const btn = document.querySelector('[data-view="rpro"]');
     if (btn) btn.click();
     setTimeout(() => alert(T('Rumpf übernommen: Länge ') + rep.len + ' mm, ' + rep.nFr + T(' Spanten, Umrisspunkte oben/unten/Breite ') + rep.pts.join('/') +
-      T(', größte Abweichung Umrisse ') + Math.max(rep.errs.top, rep.errs.bot, rep.errs.w).toFixed(2) + ' mm' +
+      T(', größte Abweichung Umrisse ') + Math.max(...(rep.smOut > 0 && rep.outDev ? Object.values(rep.outDev) : [rep.errs.top, rep.errs.bot, rep.errs.w])).toFixed(2) + ' mm' +
+      (rep.smFr > 0 || rep.smOut > 0 ? T('. Geglättet (Netzfehler nicht übernommen): Spanten ') + (rep.smFr > 0 ? rep.smFr + ' mm' : T('aus')) + T(', Umrisse ') + (rep.smOut > 0 ? rep.smOut + ' mm' : T('aus')) : '') +
       (rep.fin ? T('. Seitenleitwerk an ') + rep.fin + T(' Stationen abgetrennt') : '') + (rep.wing ? T('. Flächenanschluss an ') + rep.wing + T(' Stationen entfernt') : '') + T(', größte Abweichung Rumpf ') + rep.dev.toFixed(1) + ' mm' +
       (rep.kh ? T('. Haubenlinie aus der Ausschnittkante: X ') + rep.kh.x0 + '–' + rep.kh.x1 + ' mm, ' + rep.kh.n + T(' Punkte, Haubenstärke ') + gl + ' mm' : (molds.length ? T('. Keine Ausschnittkante gefunden') : '')) +
       (rep.canZones && rep.canZones.length ? T('. Haube überbrückt bei X ') + rep.canZones.map(z => z.join('–')).join(', ') + ' mm' : (cfg().rp.canopy ? T('. Keinen Haubenabsatz gefunden') : '')) + '.'), 50);
+  }
+  // an „Rumpf" 1:1 als Grundkörper: das (Export-)Netz der gewählten, sonst aller sichtbaren Körper IST dort der Rumpf — ohne
+  // Näherung durch Umrisse/Spanten; bearbeitet wird dort über Korrekturen. Umrisse/Spanten des Reiters bleiben erhalten.
+  // ---------- Zu einem Modell verschmelzen (nahtlos) ----------
+  // Rumpfteile, Haube, gefüllte Lücken … → ein einziger geschlossener Körper. Die Außenhaut wird Schnitt für Schnitt neu
+  // aufgebaut wie bei „Netz 1:1 an Rumpf" (rpbase.js): je Querschnitt die vereinigte Außenkontur aller Teile (Überlappungen,
+  // Berührflächen, Spalte von Bruchteilen eines µm, kleine Netzlöcher fallen weg), gleich viele Punkte je Querschnitt nach
+  // Bogenlänge + Drehung (Zickzack aus Splitterdreiecken an Flächennähten zählt nicht), Querschnitte dort dicht, wo sich die
+  // Form ändert. Das neue Netz besteht nur aus diesen Ringen: Teilgrenzen, Flächennähte und deren Vernetzung kommen darin
+  // nicht mehr vor und wirken auf nichts Späteres. Symmetrisch zur Symmetrieebene (Achsen wie bei der Übergabe an Rumpf);
+  // nur die Außenhaut (Kanäle, Bohrungen innen fallen weg), Teile ohne Verbindung zur Symmetrieebene fallen weg.
+  // Ohrenschneiden eines einfachen Polygons (2D, [[a, b], …]) → [[i, j, k], …]; ohne Ohr (entartet) Rest als Fächer
+  function earClip(P) {
+    const n = P.length; if (n < 3) return [];
+    let A2 = 0; for (let i = 0; i < n; i++) { const p = P[i], q = P[(i + 1) % n]; A2 += p[0] * q[1] - q[0] * p[1]; }
+    const sg = A2 >= 0 ? 1 : -1, L = []; for (let i = 0; i < n; i++) L.push(i);
+    const cr = (a, b, c) => sg * ((P[b][0] - P[a][0]) * (P[c][1] - P[a][1]) - (P[b][1] - P[a][1]) * (P[c][0] - P[a][0]));
+    const out = []; let i = 0, miss = 0;
+    while (L.length > 3) {
+      const m = L.length; i %= m;
+      const a = L[(i + m - 1) % m], b = L[i], c = L[(i + 1) % m];
+      let ear = cr(a, b, c) > 1e-14;
+      if (ear) for (const v of L) { if (v === a || v === b || v === c) continue; if (cr(a, b, v) >= 0 && cr(b, c, v) >= 0 && cr(c, a, v) >= 0) { ear = false; break; } }
+      if (ear) { out.push([a, b, c]); L.splice(i, 1); miss = 0; }
+      else { i++; if (++miss > m) { for (let k = 1; k + 1 < L.length; k++) out.push([L[0], L[k], L[k + 1]]); return out; } }
+    }
+    out.push([L[0], L[1], L[2]]);
+    return out;
+  }
+  const FZ_COLS = 4000;
+  async function opFuseSkin() {
+    if (!(window.RproBase && window.RumpfPro && RumpfPro.meshFrame)) { alert(T('Verschmelzen braucht den Reiter „Rumpf" (rpbase.js) — in dieser Ausgabe nicht enthalten.')); return; }
+    const sel = cfg().mode === 'body' ? selBodies().filter(b => !b.hidden && b.F.length) : [];
+    const list = (sel.length ? sel : E.bodies.filter(b => !b.hidden && b.F.length)).filter(b => !isMold(b));
+    if (!list.length) { alert(T('Keine sichtbaren Körper.')); return; }
+    if (!expCheck(list)) return;
+    const t0 = performance.now(), xl = await expListAsync(list); if (!xl) return;
+    const c = cfg(), rp = c.rp, tol = clamp(+c.fz.tol || 0.02, 0.005, 1);
+    setInfo(T('Verschmelze ') + list.length + T(' Körper zu einer Außenhaut …')); await nextFrame();
+    let pr, st, Fr;
+    try {
+      const soup = mergedSoup(xl);
+      Fr = RumpfPro.meshFrame(soup, { len: rp.len, up: rp.up, upSign: rp.upSign, nose: rp.nose });
+      st = RproBase.create(Fr.toLocal(soup), { side: +rp.side === -1 ? -1 : 1 });
+      pr = RproBase.prepare(st, { tol, colMax: FZ_COLS });   // mehr Querschnitte als bei der Übergabe an Rumpf: nur hier wird das Netz gebaut
+    } catch (e) { draw(); alert(T('Verschmelzen fehlgeschlagen: ') + T(e && e.message || String(e))); return; }
+    // Ringe: halbe Kontur oben -> unten (z ≥ 0), gespiegelt zur vollen (Punkte auf der Achse nur einmal)
+    const K = pr.K, n = pr.xs.length, M = 2 * K - 2;
+    const P = new Float64Array((n * M + 2) * 3), loc = (o, x, y, z) => Fr.toWorld(x, y, z, P, o * 3);
+    for (let i = 0; i < n; i++) {
+      const R = pr.R[i], x = pr.xs[i];
+      for (let k = 0; k < K; k++) loc(i * M + k, x, R[2 * k], R[2 * k + 1]);
+      for (let k = K - 2; k >= 1; k--) loc(i * M + 2 * K - 2 - k, x, R[2 * k], -R[2 * k + 1]);
+    }
+    // Index-Netz direkt aus den Ringen — kein Verschweißen nach Abstand: Querschnitte an Formsprüngen liegen nur µm
+    // auseinander, Punkte auf der Symmetrieebene fallen mit ihrem Spiegelbild zusammen; ein Abstandsverschweißen machte daraus
+    // Kanten mit vier Dreiecken. Zusammengelegt werden nur gleiche Nachbarpunkte desselben Rings (Kante fällt weg, das Netz
+    // bleibt geschlossen; ein ganz auf einen Punkt geschrumpfter Ring wird zur Spitze).
+    const NVt = n * M, par = new Int32Array(NVt); for (let v = 0; v < NVt; v++) par[v] = v;
+    const fd = v => { while (par[v] !== v) v = par[v] = par[par[v]]; return v; };
+    for (let i = 0; i < n; i++) for (let j = 0; j < M; j++) {
+      const u = i * M + j, w = i * M + (j + 1) % M;
+      if (Math.abs(P[u * 3] - P[w * 3]) + Math.abs(P[u * 3 + 1] - P[w * 3 + 1]) + Math.abs(P[u * 3 + 2] - P[w * 3 + 2]) < 1e-7) {
+        const a = fd(u), b = fd(w); if (a !== b) par[Math.max(a, b)] = Math.min(a, b);
+      }
+    }
+    const tri = [], add = (a, b, d) => { a = fd(a); b = fd(b); d = fd(d); if (a !== b && b !== d && a !== d) tri.push(a, b, d); };
+    for (let i = 0; i + 1 < n; i++) for (let j = 0; j < M; j++) {
+      const a = i * M + j, b = i * M + (j + 1) % M, cc = (i + 1) * M + j, d = (i + 1) * M + (j + 1) % M;
+      add(a, cc, b); add(b, cc, d);
+    }
+    // Stirnseiten (Nase, Heck): eben am ersten/letzten Querschnitt, Ohrenschneiden in der Querebene (auch nicht sternförmig)
+    const cap = (i, rev) => {
+      const I = []; for (let j = 0; j < M; j++) { const v = fd(i * M + j); if (v !== I[I.length - 1]) I.push(v); }
+      while (I.length > 1 && I[0] === I[I.length - 1]) I.pop();
+      if (I.length < 3) return;
+      const S = Fr.S, U = Fr.U, Q2 = I.map(v => [P[v * 3 + U], P[v * 3 + S]]);
+      for (const [a, b, d] of earClip(Q2)) { if (rev) add(I[a], I[d], I[b]); else add(I[a], I[b], I[d]); }
+    };
+    cap(0, false); cap(n - 1, true);
+    // nur benutzte Punkte behalten
+    const nid = new Int32Array(NVt).fill(-1); let nv = 0;
+    for (const v of tri) if (nid[v] < 0) nid[v] = nv++;
+    const V = new Float64Array(nv * 3), F = new Uint32Array(tri.length);
+    for (let v = 0; v < NVt; v++) if (nid[v] >= 0) { const o = nid[v] * 3; V[o] = P[v * 3]; V[o + 1] = P[v * 3 + 1]; V[o + 2] = P[v * 3 + 2]; }
+    for (let t = 0; t < tri.length; t++) F[t] = nid[tri[t]];
+    // außen = positives Volumen; Stirnseiten aus dem Ohrenschneiden passend zum Umlauf der Ringe
+    let vol = 0;
+    for (let t = 0; t < F.length; t += 3) { const a = F[t] * 3, b = F[t + 1] * 3, d = F[t + 2] * 3; vol += (V[a] * (V[b + 1] * V[d + 2] - V[b + 2] * V[d + 1]) - V[a + 1] * (V[b] * V[d + 2] - V[b + 2] * V[d]) + V[a + 2] * (V[b] * V[d + 1] - V[b + 1] * V[d])) / 6; }
+    let Fo = F; if (vol < 0) Fo = flipF(F);
+    snap();
+    const m = mkBody(list.length === 1 ? list[0].name + ' ' + T('(nahtlos)') : T('Modell (verschmolzen)'), V, Fo, new Int32Array(Fo.length / 3), list[0].color);
+    // eine einzige Fläche: keine Flächengrenzen (sonst zeichnen Splitterdreiecke an dicht liegenden Querschnitten an den
+    // alten Teilestößen Kanten wie Nähte); die Darstellung mittelt die Normalen, nur Knicke über 35° bleiben scharf
+    m.G = new Int32Array(Fo.length / 3); m.ng = 1;
+    const at = E.bodies.indexOf(list[0]), ids = new Set(list.map(b => b.id));
+    E.bodies = E.bodies.filter(b => !ids.has(b.id)); E.bodies.splice(Math.min(Math.max(0, at), E.bodies.length), 0, m);
+    clearSel(); E.selB.add(m.id); c.mode = 'body';
+    E.fzRep = { n: list.length, cols: n, K, err: Math.max(pr.err, pr.errRes), tol, jumps: pr.jumps, jumpX: (pr.jumpAt || []).filter(j => j.e < 1e8).slice(0, 8).map(j => Math.round(j.x0)), islands: pr.islands, colsHit: pr.colsHit, s: (performance.now() - t0) / 1000 };
+    changed(true);
+    const s = stats(m);
+    if (App.toast) App.toast(T('Zu einem Modell verschmolzen') + ' · ' + list.length + ' ' + T('Körper') + ' · ' + n + ' ' + T('Querschnitte') + ' × ' + M + ' ' + T('Punkte') + ' · ' + s.ntri + ' ' + T('Dreiecke') + ' · ' + (s.open + s.nonman ? T('offene Kanten: ') + (s.open + s.nonman) : T('geschlossen')));
+  }
+  async function toRumpfBase() {
+    if (!(window.RumpfPro && RumpfPro.setBase)) { alert(T('Reiter „Rumpf" ist in dieser Ausgabe nicht enthalten.')); return; }
+    const sel = cfg().mode === 'body' ? selBodies().filter(b => !b.hidden && b.F.length) : [];
+    const list = (sel.length ? sel : E.bodies.filter(b => !b.hidden && b.F.length)).filter(b => !isMold(b));
+    if (!list.length) { alert(T('Keine sichtbaren Körper.')); return; }
+    if (!confirm(T('Den Rumpf im Reiter „Rumpf" durch das Netz aus ') + list.length + T(' Körper(n) 1:1 ersetzen? Umrisse und Spanten dort bleiben erhalten (zurück über „Grundkörper entfernen" oder Strg+Z).'))) return;
+    if (!expCheck(list)) return;
+    const xl = await expListAsync(list); if (!xl) return;
+    const rp = cfg().rp; let rep;
+    setInfo(T('Übernehme das Netz als Grundkörper …')); await nextFrame();
+    try { rep = window.RumpfPro.setBase(mergedSoup(xl), { len: rp.len, up: rp.up, upSign: rp.upSign, nose: rp.nose, side: +rp.side === -1 ? -1 : 1, name: list.length === 1 ? list[0].name : T('Baugruppe') }); }
+    catch (e) { draw(); alert(T('Übernahme fehlgeschlagen: ') + T(e && e.message || String(e))); return; }
+    draw();
+    E.rpRep = { axes: rep.axes, noseMin: rep.noseMin, zc: rep.zc };
+    const btn = document.querySelector('[data-view="rpro"]');
+    if (btn) btn.click();
+    setTimeout(() => alert(T('Grundkörper übernommen: Länge ') + rep.len + ' mm, ' + rep.tri + T(' Dreiecke (halbe Seite), ') + rep.K + T(' Punkte je Querschnitt, ') + rep.cols + T(' Querschnitte, Abweichung zum Netz höchstens ') + rep.err.toFixed(3) + ' mm' +
+      (rep.jumps ? T('. Formsprünge (ein Teil beginnt oder endet abrupt) bei x = ') + rep.jumpX : '') + (rep.islands ? T('. Teile ohne Verbindung zur Symmetrieebene wurden nicht übernommen') : '') + '.'), 50);
   }
   // Haubenform (Laminierform/Negativ des Tiefziehklotzes): Name enthält Form/Klotz/Laminier/Negativ, sonst per Häkchen
   function isMold(b) { return b.rpMold != null ? !!b.rpMold : /form|klotz|lamin|negativ/i.test(b.name || ''); }
@@ -2313,6 +2436,14 @@
     num(g4.body, 'Weichheit (0 = gerade)', () => c.br.soft, v => { c.br.soft = Math.max(0, v); }, 0.1, '0 = gerade Verbindung der Ränder. Größer = die Übergangsfläche läuft senkrecht aus beiden Flächen heraus und biegt weich um (Hermite-Kurven, Tangentenlänge = Faktor × Abstand der Flächenmitten). Üblich 0,3 … 1.');
     num(g4.body, 'Zwischenringe', () => c.br.rings, v => { c.br.rings = clamp(Math.round(v), 0, 200); }, 1, 'Anzahl der Querschnitte im Übergang. 0 = Ränder direkt verbinden (nur sinnvoll bei Weichheit 0).');
     { const bs2 = c.mode === 'face' ? bridgeSides() : null; btnRow(g4.body, [['Verbinden', () => opBridge(), '', true, !bs2]]); if (c.mode === 'face' && !bs2) hint(g4.body, 'Noch nicht zwei Flächen gewählt.'); }
+    if (window.RproBase && window.RumpfPro && RumpfPro.meshFrame) {
+      subhead(g4.body, 'Zu einem Modell verschmelzen (nahtlos)');
+      hint(g4.body, 'Rumpfteile, Haube und gefüllte Lücken (gewählte, sonst alle sichtbaren Körper; Negativformen nicht) werden ein einziger geschlossener Körper. Die Außenhaut wird Querschnitt für Querschnitt neu aufgebaut: je Schnitt die gemeinsame Außenkontur aller Teile, immer gleich viele Punkte, dicht dort, wo sich die Form ändert. Teilgrenzen, Flächennähte, Berührflächen, Überlappungen und kleine Netzlöcher kommen im neuen Netz nicht mehr vor und wirken auf nichts Späteres (Rumpf, Formenbau, Export). Gilt für symmetrische Körper (Achsen wie unter „An Rumpf übergeben“); nur die Außenhaut — Kanäle und Bohrungen innen fallen weg. Ergebnis ist ein Netz, keine CAD-Flächen. Strg+Z geht zurück.');
+      num(g4.body, 'Genauigkeit (mm)', () => c.fz.tol, v => { c.fz.tol = clamp(v, 0.005, 1); }, 0.01, 'Größte Abweichung der neuen Außenhaut von den Teilen. Stufen und Spalte an den Teilestößen, die kleiner sind, verschwinden. Kleiner = mehr Querschnitte und Punkte (Rumpf 1,5 m mit Seitenleitwerk bei 0,05 mm: rund 1 Mio. Dreiecke).');
+      btnRow(g4.body, [['Zu einem Modell verschmelzen', () => opFuseSkin(), '', true, !E.bodies.some(b => !b.hidden && b.F.length && !isMold(b))]]);
+      if (E.fzRep) { const r = E.fzRep; hint(g4.body, T('Zuletzt: ') + r.n + ' ' + T('Körper') + ' · ' + r.cols + ' ' + T('Querschnitte') + ' · ' + r.K + ' ' + T('Punkte je halbem Querschnitt') + ' · ' + T('Abweichung höchstens') + ' ' + r.err.toFixed(3) + ' mm · ' + r.s.toFixed(0) + ' s'
+        + (r.jumpX.length ? ' · ' + T('Formsprünge (Teil beginnt/endet abrupt) bei x = ') + r.jumpX.join(', ') : '') + (r.islands ? ' · ' + T('Teile ohne Verbindung zur Symmetrieebene sind weggefallen') : '') + (r.colsHit ? ' · ' + T('Grenze von 4000 Querschnitten erreicht — Genauigkeit etwas gröber wählen') : '')); }
+    }
     side.appendChild(g4.g);
 
     // --- Lücke füllen (tangential) ---
@@ -2373,13 +2504,27 @@
       selectRow(g7.body, 'Hochachse', AXA, () => rp.up, v => { rp.up = v; });
       selectRow(g7.body, 'Oben ist', [['auto', 'automatisch'], ['1', '+ Richtung'], ['-1', '− Richtung']], () => String(rp.upSign), v => { rp.upSign = v; });
       selectRow(g7.body, 'Nase liegt bei', [['auto', 'automatisch'], ['min', 'kleinstem Wert'], ['max', 'größtem Wert']], () => rp.nose, v => { rp.nose = v; });
+      if (RumpfPro.setBase) {
+        subhead(g7.body, '1:1 als Grundkörper (exakt)');
+        hint(g7.body, 'Das Netz selbst wird der Rumpf — ohne Näherung durch Umrisse und Spanten (Abweichung höchstens 0,02 mm, einstellbar). Im Reiter „Rumpf" wird er über Korrekturen bearbeitet: Ober-/Unterkante, halbe Breite und Dickenlinie in Seiten-/Draufsicht, Querschnitte an Spantlagen. Rumpf Spanten, Formenbau, Schnittspanten, Decals usw. arbeiten damit wie mit jedem Rumpf. Genommen wird eine Hälfte (an der Symmetrieebene gespiegelt); überlappende Körper (z. B. Rumpf + Haube) werden zur äußeren Hülle vereinigt. CAD-Volumen gehen mit dem Export-Netz (Gruppe „Ausgabe") hinein.');
+        selectRow(g7.body, 'Hälfte', [['1', '+ Seite der Symmetrieebene'], ['-1', '− Seite der Symmetrieebene']], () => String(+rp.side === -1 ? -1 : 1), v => { rp.side = +v; },
+          'Bei nicht ganz symmetrischen Netzen die genauere Hälfte wählen — die andere wird nicht verwendet.');
+        btnRow(g7.body, [['Netz 1:1 an „Rumpf" übergeben', toRumpfBase, 'Ersetzt den Rumpf im Reiter „Rumpf" durch dieses Netz (Umrisse und Spanten dort bleiben erhalten).', true]]);
+        subhead(g7.body, 'Ableiten als Umrisse + Spanten (Näherung)');
+      }
       num(g7.body, 'Spanten höchstens', () => rp.nFr, v => { rp.nFr = clamp(Math.round(v), 2, 80); }, 1, 'Spanten werden sparsam gesetzt: erst Nase, dickste Stelle und Heck, dann jeweils dort ein weiterer, wo der Rumpf am weitesten vom Netz abweicht — bis die Toleranz passt oder diese Zahl erreicht ist.');
       num(g7.body, 'Toleranz Spanten (mm)', () => rp.frTol, v => { rp.frTol = clamp(v, 0.1, 20); }, 0.1, 'Größte erlaubte Abweichung des fertigen Rumpfs vom Netz. Größer = weniger Spanten.');
       selectRow(g7.body, 'Spanten als', [['free', 'frei (formgetreue Knoten)'], ['egg', 'Ei (nur Dickenlinie gemessen)']], () => rp.type, v => { rp.type = v; RB(); },
         'frei: jeder Querschnitt wird mit Bezier-Knoten nachgebildet (Dickenlinie steckt in der breitesten Stelle). Ei: einfache Spanten aus zwei Ellipsen, die gemessene Dickenlinie ist ihr Parameter (yw).');
-      if (rp.type === 'free') num(g7.body, 'Knoten je Spant (höchstens)', () => rp.nodes, v => { rp.nodes = clamp(Math.round(v), 3, 30); }, 1, 'Alle Spanten bekommen denselben Knotenaufbau (oben, breiteste Stelle, unten und Knoten dazwischen an gleicher Lage), damit Überblendung und Dickenlinie glatt bleiben; die Zahl wächst, bis die Querschnitte passen.');
+      if (rp.type === 'free') num(g7.body, 'Knoten je Spant (höchstens)', () => rp.nodes, v => { rp.nodes = clamp(Math.round(v), 3, 30); }, 1, 'Alle Spanten bekommen denselben Knotenaufbau (oben, breiteste Stelle, unten und Knoten dazwischen an gleicher Lage), damit Überblendung und Dickenlinie glatt bleiben; die Zahl wächst, solange ein weiterer Knoten die Querschnitte deutlich besser trifft. Mit Glättung liegen die Knoten nach der Krümmung verteilt (dichter an Kanten).');
       num(g7.body, 'Toleranz Umrisse (mm)', () => rp.tol, v => { rp.tol = clamp(v, 0.02, 10); }, 0.05, 'Punkte der Seiten-/Draufsicht werden eingefügt, bis der Spline überall so nah am Netz liegt.');
       num(g7.body, 'Umrisspunkte je Linie (höchstens)', () => rp.outMax, v => { rp.outMax = clamp(Math.round(v), 4, 120); }, 1);
+      // Glätten (2026-12-06): Netzfehler kleiner als die zulässige Abweichung nicht übernehmen, Spanten krümmungsstetig
+      const SMO = [['0', 'aus'], ['0.1', '0,1 mm'], ['0.2', '0,2 mm'], ['0.3', '0,3 mm (empfohlen)'], ['0.5', '0,5 mm'], ['1', '1 mm'], ['2', '2 mm']];
+      selectRow(g7.body, 'Spanten glätten (zulässige Abweichung)', SMO, () => String(+rp.smFr || 0), v => { rp.smFr = +v; },
+        'Querschnitte werden vor dem Einpassen in einem Schlauch dieser Breite geglättet, die Knoten danach krümmungsstetig gesetzt. Wellen, Facetten und Stufen des Netzes, die kleiner sind, fallen weg; eine Krümmungsumkehr bleibt nur, wo die Form sie braucht.');
+      selectRow(g7.body, 'Umrisse glätten (zulässige Abweichung)', SMO, () => String(+rp.smOut || 0), v => { rp.smOut = +v; },
+        'Ober-/Unterkante und halbe Breite werden vor dem Einpassen ebenso geglättet. Absätze (Knicke, z. B. am Haubenausschnitt) bleiben scharf.');
       boolRow(g7.body, 'Seitenleitwerk abtrennen', () => rp.fin, v => { rp.fin = v; }, 'Lange, dünne Teile oben im Querschnitt (Seitenleitwerk) werden abgeschnitten; die Rumpfoberkante dort wird aus dem Querschnitt darunter gerundet. Das Leitwerk legt man im Reiter Rumpf neu an.');
       boolRow(g7.body, 'Flächenanschluss nicht berücksichtigen', () => rp.wing, v => { rp.wing = v; }, 'Wurzelrippe/Anformung der Tragfläche (ebene Fläche parallel zur Symmetrieebene mit Absatz) wird aus jedem Querschnitt entfernt und die Kontur dort tangential geschlossen. Den Tragflächenanschluss legt man im Reiter Rumpf neu an.');
       const mNames = E.bodies.filter(isMold).map(b => b.name);
@@ -2414,5 +2559,5 @@
     // Rumpf wie bei „An Rumpf übergeben" (sichtbar, keine Formteile, abgeleitete Haube nur ohne Form) + Achsen-Einstellungen
     fusSoup: () => { const molds = E.bodies.filter(b => isMold(b) && b.F.length), l = E.bodies.filter(b => !b.hidden && b.F.length && !isMold(b) && !(molds.length && b.rpCanopy)); return l.length ? mergedSoup(l) : null; },
     rpAxes: () => { const r = cfg().rp; return { len: r.len, up: r.up, upSign: r.upSign, nose: r.nose }; } }), show, resize, draw, serialize, deserialize, reset, loadFiles, fromModel3D, toModel3D, toRumpfPro, canopyFromMold, hasData: () => E.bodies.length > 0,
-    _test: { E, cfg, isMold, offsetSoup, opBridge, toOBJ, toSTEP, regionLoops, bridgeSides, meas, measHit, measClick, measCalc, setMeas, weld, autoGroups, stats, faceFrame, sliceAt, stretchInsert, stretchBand, boundaryLoops, opFillHoles, opMerge, opExtrude, opSplit, opStretch, doMate, mkBody, edgeTris, clickSelect, undo, redo, setMode, selBodies, opFaceMove, opMove, opRotate, opChain, opDeleteFaces, soupOf, pick, scr, resetCam, brepOk, setShape, xformBody, occBoolean, opFillet, opHollow, stepText, restoreBreps, exportAs, expBody, expCheck, cornerNormals, cornerNormalsAvg } };
+    _test: { E, cfg, isMold, opFuseSkin, toRumpfBase, earClip, offsetSoup, opBridge, toOBJ, toSTEP, regionLoops, bridgeSides, meas, measHit, measClick, measCalc, setMeas, weld, autoGroups, stats, faceFrame, sliceAt, stretchInsert, stretchBand, boundaryLoops, opFillHoles, opMerge, opExtrude, opSplit, opStretch, doMate, mkBody, edgeTris, clickSelect, undo, redo, setMode, selBodies, opFaceMove, opMove, opRotate, opChain, opDeleteFaces, soupOf, pick, scr, resetCam, brepOk, setShape, xformBody, occBoolean, opFillet, opHollow, stepText, restoreBreps, exportAs, expBody, expCheck, cornerNormals, cornerNormalsAvg } };
 })();

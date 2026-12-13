@@ -45,6 +45,8 @@
     frGap: 6,                  // Abstand zwischen Teilen beim Anordnen mm (zusätzlich zum Fräser-Ø)
     frOver: 0.3,               // Durchbruch-Zugabe: Tiefe = Plattenstärke + Zugabe
     frDrag: true,              // Teile in der Vorschau mit der Maus verschieben
+    frDxfPaths: false,         // DXF-Export der Anordnung: Fräsbahnen (Werkzeugmitte) mitschreiben
+    frDxfNames: false,         // DXF-Export der Anordnung: Teilenamen als Text
     frOrigin: 'min',           // 'asis' | 'min' | 'center'  (Nullpunkt-Lage)
     frTool: 3,                 // Fräserdurchmesser mm
     frRpm: 12000,              // Spindeldrehzahl
@@ -1286,6 +1288,7 @@
   function initMachine() {
     if (!(window.GrblPanel && GrblPanel.Grbl)) { const n = $('#frSerialNote'); if (n) n.textContent = T('GRBL-Modul fehlt.'); return; }
     mg = new GrblPanel.Grbl();
+    mg.label = 'GRBL';   // Name in „Verbunden (…)“, falls keine Begrüßung kommt (nicht das Heißdraht-Profil)
     const consoleEl = $('#frConsole');
     mg.onConsole = (txt, cls) => {
       if (!consoleEl) return;
@@ -1453,6 +1456,54 @@
     if (typeof App.download === 'function') App.download(base + '_fraese.gcode', cam.text, 'text/plain', 'svGcode');
     else if (App.anchorDownload) App.anchorDownload(base + '_fraese.gcode', cam.text, 'text/plain');
   }
+  // Anordnung als DXF: alles, was auf der aktiven Platte liegt (bzw. die Teile
+  // ohne Platte), in denselben Koordinaten wie der G-Code — Plattenecke links
+  // unten = 0/0. Layer: Plattenumriss, Konturen je Operation, abgeschaltete
+  // Jobs extra, optional Fräsbahnen (Werkzeugmitte, ohne Tiefe) und Teilenamen.
+  const DXF_OP = { out: ['AUSSEN', 1], in: ['INNEN', 3], on: ['LINIE', 5], pocket: ['TASCHE', 6], island: ['INSEL', 4], drill: ['BOHRUNG', 2] };
+  function dxfLayout() {
+    if (!window.Dxf || !Dxf.write) return null;
+    ensureParts();
+    const sh = originShift(), pl = curPlate(), J = jobs().filter(onPlate);
+    if (!J.length) return null;
+    const layers = [], byName = {};
+    const lay = (name, color) => byName[name] || (byName[name] = (layers.push({ name, color, polys: [], texts: [] }), layers[layers.length - 1]));
+    const mv = pts => pts.map(p => ({ x: p.x + sh.x, y: p.y + sh.y }));
+    if (pl && +pl.w > 0 && +pl.h > 0) {
+      const w = +pl.w, h = +pl.h;
+      lay('PLATTE', 8).polys.push({ closed: true, pts: [{ x: 0, y: 0 }, { x: w, y: 0 }, { x: w, y: h }, { x: 0, y: h }] });
+    }
+    J.forEach(j => {
+      const [nm, c] = j.on ? (DXF_OP[j.op] || ['KONTUR', 7]) : ['INAKTIV', 9];
+      lay(nm, c).polys.push({ closed: !!j.closed, pts: mv(P(j)) });
+    });
+    if (C('frDxfPaths')) {
+      regen();
+      if (cam && cam.paths) cam.paths.forEach(jp => jp.rings.forEach(rg => {
+        if (rg.drill) {   // Bohrung: kleines Kreuz im Mittelpunkt
+          const p = rg.pts[0], d = Math.max(0.5, +C('frTool') / 2);
+          lay('FRAESBAHN', 30).polys.push({ closed: false, pts: [{ x: p.x - d, y: p.y }, { x: p.x + d, y: p.y }] }, { closed: false, pts: [{ x: p.x, y: p.y - d }, { x: p.x, y: p.y + d }] });
+        } else if (rg.pts.length >= 2) lay('FRAESBAHN', 30).polys.push({ closed: !!rg.closed, pts: rg.pts.map(p => ({ x: p.x, y: p.y })) });
+      }));
+    }
+    if (C('frDxfNames')) {
+      const ids = []; J.forEach(j => { if (j.part && ids.indexOf(j.part) < 0) ids.push(j.part); });
+      ids.forEach(id => {
+        const p = parts().find(x => x.id === id), b = partBbox(id); if (!p || !b || !p.name) return;
+        const hh = Math.max(2, Math.min(10, (b.y1 - b.y0) / 8));
+        lay('TEXT', 7).texts.push({ x: (b.x0 + b.x1) / 2 + sh.x, y: (b.y0 + b.y1) / 2 + sh.y - hh / 2, h: +hh.toFixed(2), text: p.name });
+      });
+    }
+    return Dxf.write(layers.filter(l => l.polys.length || l.texts.length), { precision: state.cfg.precision != null ? state.cfg.precision : 4 });
+  }
+  function saveDxf() {
+    const text = dxfLayout();
+    if (!text) { alert(T('Auf dieser Platte liegt nichts zum Exportieren.')); return; }
+    const pl = curPlate();
+    const base = (((state.projectName || 'fraese') + (pl ? '_' + (pl.name || T('Platte')) : '')).replace(/[^\wäöüÄÖÜß\-]+/g, '_').replace(/^_+|_+$/g, '')) || 'fraese';
+    if (typeof App.exportViaPicker === 'function') App.exportViaPicker(base + '_anordnung.dxf', text, 'application/dxf', 'svDxf');
+    else if (App.anchorDownload) App.anchorDownload(base + '_anordnung.dxf', text, 'application/dxf');
+  }
 
   // ---------- Sidebar -----------------------------------------------------------
   function fraeseSidebar(side) {
@@ -1590,6 +1641,12 @@
     numRow(pg.body, 'Abstand zwischen Teilen (mm)', () => C('frGap'), v => S('frGap', v), { min: 0, step: 0.5, norender: true, hint: 'Freier Steg zwischen den Fräsbahnen benachbarter Teile und zum Plattenrand (der Fräserdurchmesser kommt automatisch dazu).' });
     numRow(pg.body, 'Durchbruch-Zugabe (mm)', () => C('frOver'), v => { S('frOver', v); if (plateNow) selectPlate(plateNow.id); rr(); }, { min: 0, step: 0.1, norender: true, hint: 'Wird beim Aktivieren einer Platte zur Stärke addiert (Frästiefe), damit das Teil sicher durchgefräst wird — Opferplatte unterlegen!' });
     boolRow(pg.body, 'Teile mit der Maus verschieben/drehen', () => C('frDrag') !== false, v => S('frDrag', v), 'Ein: Ziehen an einer Kontur verschiebt das ganze Teil; das markierte Teil hat oben einen Drehgriff (Ziehen = drehen, Shift = 15°-Raster). Ziehen im Leeren verschiebt die Ansicht. Aus: Ziehen verschiebt immer nur die Ansicht.');
+    subhead(pg.body, T('DXF-Export'));
+    hint(pg.body, 'Speichert die Anordnung der angezeigten Platte als DXF (R12, mm) in denselben Koordinaten wie der G-Code: Plattenumriss (Layer PLATTE), Konturen je Operation (AUSSEN, INNEN, LINIE, TASCHE, INSEL, BOHRUNG), abgeschaltete Jobs auf INAKTIV.');
+    boolRow(pg.body, 'Fräsbahnen mitexportieren', () => !!C('frDxfPaths'), v => S('frDxfPaths', v), 'Zusätzlich die Bahnen der Werkzeugmitte (Layer FRAESBAHN, ohne Tiefe; Bohrungen als Kreuz).');
+    boolRow(pg.body, 'Teilenamen als Text', () => !!C('frDxfNames'), v => S('frDxfNames', v), 'Name jedes Teils in seiner Mitte (Layer TEXT).');
+    { const db = document.createElement('div'); db.style.display = 'flex'; db.style.flexWrap = 'wrap'; db.style.gap = '4px';
+      db.appendChild(mkMini(T('Anordnung als DXF speichern…'), saveDxf)); pg.body.appendChild(db); }
     side.appendChild(pg.g);
 
     // Werkstück und Haltestege: eigene Gruppen oberhalb von „Werkzeug & Schnittwerte"
@@ -1694,6 +1751,6 @@
   function refresh() { if (state.activeTab !== 'fraese') return; regen(); draw(); }
 
   Object.assign(App, { fraeseSidebar });
-  window.Fraese = { show, resize, refresh, draw, regen, importDxfText, importFromCad, importFromRibs, useCam, saveGcode, gcode: () => (regen(), cam && cam.text || ''),
+  window.Fraese = { show, resize, refresh, draw, regen, importDxfText, importFromCad, importFromRibs, useCam, saveGcode, saveDxf, dxfLayout, gcode: () => (regen(), cam && cam.text || ''),
     _test: { buildCam, offsetClosed, circleInfo, addJobsFromLoops, checkLimits, jobs, fitArcs, clipPath, subPath, jobParams, dbMats, dbTools, dbCut, addMat, addTool, applyDb, setCut, cutKey, parts, plates, nestParts, nestActive, distributeAll, selectPlate, movePart, rotatePart, partBbox, ensureParts } };
 })();

@@ -247,9 +247,10 @@
     {
       "id": "rumpfpro",
       "name": "Rumpf (nach DevFus: Umrisse + parametrische Spanten)",
-      "description": "Reiter „Rumpf“ (eigenständig, unabhängig vom Reiter „Rumpf“): Umrisse in Seiten-/Draufsicht als eigene Splines (glatte Punkte, Tangenten, Ecken), frei platzierte Spanten mit Querschnittsform Ei, abgerundetes Rechteck/Trapez, Kreis oder frei; Werte je Spant als Steuerspant oder interpoliert (linear, Spline, proportional, gerade Kante); Hintergrundbilder, Tragflächenübergang und Seitenleitwerk, Export STL/DXF und Formen als STL (Halbschale, Positiv auf Block, Negativ im Block).",
+      "description": "Reiter „Rumpf“ (eigenständig, unabhängig vom Reiter „Rumpf“): Umrisse in Seiten-/Draufsicht als eigene Splines (glatte Punkte, Tangenten, Ecken), frei platzierte Spanten mit Querschnittsform Ei, abgerundetes Rechteck/Trapez, Kreis oder frei; Werte je Spant als Steuerspant oder interpoliert (linear, Spline, proportional, gerade Kante); Hintergrundbilder, Tragflächenübergang und Seitenleitwerk, Export STL/DXF und Formen als STL (Halbschale, Positiv auf Block, Negativ im Block). Grundkörper: ein Netz aus der 3D-Bearbeitung 1:1 als Rumpf übernehmen und über Umriss-/Spant-Korrekturen bearbeiten (rpbase.js).",
       "files": [
-        "rumpfpro.js"
+        "rumpfpro.js",
+        "rpbase.js"
       ],
       "tabs": [
         "rpro"
@@ -257,6 +258,32 @@
       "default": true,
       "views": [
         "rproView"
+      ]
+    },
+    {
+      "id": "rproAntrieb",
+      "name": "Rumpf: Antrieb & Akkus einpassen",
+      "description": "Reiter „Rumpf“: Brushless-Motor (Innen- oder Außenläufer, auch mit Planetengetriebe), Welle, Spinner und Motorkabel (Überstand einstellbar) am Motorspant (Lage ab Rumpfspitze, Sturz/Seitenzug), dazu frei verschiebbare Akkus (LiPo, Rundzellen), Regler und Empfänger — parametrisch mit Vorlagen, nur zur Prüfung, ob alles in den Rumpf passt (Wandstärke, Mindestabstand, Teile untereinander). Gezeigt in Seiten-, Draufsicht, Spant-, Schnittansicht und 3D (Rumpf durchsichtig).",
+      "files": [
+        "rproAntrieb.js"
+      ],
+      "tabs": [],
+      "default": true,
+      "requires": [
+        "rumpfpro"
+      ]
+    },
+    {
+      "id": "rproDruck",
+      "name": "Rumpf: 3D-Druck-Teilung & Fädelrohre",
+      "description": "Reiter „Rumpf“: den Rumpf an Trennstellen senkrecht zur Rumpfachse in Teile für den 3D-Druck zerlegen (gleichmäßig oder nach Druckhöhe, Griffe in Seiten-/Draufsicht) und Kanäle für runde und rechteckige Rohre (auch als Paar ±Z) anlegen, die immer parallel zur Rumpfachse — also senkrecht durch jede Trennfläche — laufen, damit sich die Teile auf die Rohre auffädeln lassen. Passprüfung mit Mindestwand zur Außenhaut (Kanal wird sonst gekürzt), Spiel, Explosionsdarstellung, Druckraum-Prüfung und STL je Teil (geschlossener Körper, stehend oder in Einbaulage).",
+      "files": [
+        "rproDruck.js"
+      ],
+      "tabs": [],
+      "default": true,
+      "requires": [
+        "rumpfpro"
       ]
     },
     {

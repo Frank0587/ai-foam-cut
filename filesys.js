@@ -1845,7 +1845,9 @@
       // CAD-Hintergrundbilder (dataURL + Lage/Maßstab; Image-Objekte nicht).
       cadBgs: ((state.cad && state.cad.bgs) || []).filter(b => b.url).map(b => ({ url: b.url, name: b.name || '', iw: b.iw, ih: b.ih, x: b.x, y: b.y, scale: b.scale, rot: b.rot, opacity: b.opacity, visible: b.visible !== false })),
       model3d: (window.Model3D && Model3D.serialize) ? Model3D.serialize() : null,
-      meshedit: (window.MeshEdit && MeshEdit.serialize) ? MeshEdit.serialize() : null
+      meshedit: (window.MeshEdit && MeshEdit.serialize) ? MeshEdit.serialize() : null,
+      // Rumpf-Grundkörper (Netz 1:1, cfg.rproBaseEd verweist per id darauf) — nur wenn er genutzt wird
+      rproBase: (window.RumpfPro && RumpfPro.baseSerialize) ? RumpfPro.baseSerialize() : null
     });
     return data;
   }
@@ -1895,6 +1897,8 @@
     if (window.Ausschnitt && Ausschnitt.reset) { try { Ausschnitt.reset(); } catch (e) {} }
     if (window.StlBody && StlBody.reset) { try { StlBody.reset(); } catch (e) {} }   // STL-Rumpfmodell des Vorprojekts verwerfen (kommt aus d.cfg.stlBody)
     if (window.Decals && Decals.reset) { try { Decals.reset(); } catch (e) {} }   // Altprojekte ohne cfg.decals: leer starten
+    if (window.Aero && Aero.reset) { try { Aero.reset(); } catch (e) {} }   // Rechenergebnisse des Vorprojekts verwerfen
+    if (window.AvlFoil && AvlFoil.reset) { try { AvlFoil.reset(); } catch (e) {} }   // Profilentwürfe des Vorprojekts verwerfen (kommen aus d.cfg.foilEd)
     if (App.undoReset) { try { App.undoReset(); } catch (e) {} }
     if (window.RumpfPro && RumpfPro.histReset) { try { RumpfPro.histReset(); } catch (e) {} }   // Rumpf: Rückgängig nur bis zum geladenen Stand
     ['negStegeOn', 'negStegeList', 'negStegeGap', 'negStegeOnly'].forEach(k => {
@@ -1972,7 +1976,7 @@
     if (App.restoreWings) {
       if (Array.isArray(d.wings) && d.wings.length) {
         const recs = d.wings.map(w => {
-          try { return Object.assign(decWing(w), { name: w.name, cfg: (w.cfg && typeof w.cfg === 'object') ? w.cfg : {} }); }
+          try { return Object.assign(decWing(w), { id: w.id, name: w.name, cfg: (w.cfg && typeof w.cfg === 'object') ? w.cfg : {} }); }
           catch (e) { return null; }
         }).filter(Boolean);
         if (recs.length) App.restoreWings(recs, d.activeWing);
@@ -2022,6 +2026,9 @@
       // Wie oben: das 3D-Modell übernimmt die frühere gemeinsame Abbrand-Berechnung.
       if (state.modelGcode.kerfMode == null) state.modelGcode.kerfMode = (d.cfg && d.cfg.kerfMode) || 'ratio';
     }
+    // Rumpf-Grundkörper vor dem 3D-Modell: Model3D.deserialize baut die Seitenleiste neu (auch die Rumpf-Gruppen), und
+    // cfg.rproBaseEd verweist dann schon auf das Netz — sonst kurz „Netz des Grundkörpers fehlt“.
+    if (window.RumpfPro && RumpfPro.baseLoad && d.rproBase) { try { RumpfPro.baseLoad(d.rproBase); } catch (e) {} }
     if (d.model3d && window.Model3D && Model3D.deserialize) { try { Model3D.deserialize(d.model3d); } catch (e) {} }
     if (window.MeshEdit && MeshEdit.deserialize) { try { MeshEdit.deserialize(d.meshedit || null); } catch (e) {} }
     state.activeSeg = 0;

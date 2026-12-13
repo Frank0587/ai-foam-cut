@@ -1044,6 +1044,17 @@
     side.appendChild(g4.g);
   }
 
+  // Rumpf maßstäblich skaliert (Reiter „Rumpf“, scaleUniform): Lagen (Beplankungsfelder, Kabinenhaube von Hand, Servobretter)
+  // wandern mit; Werkstoffstärken, Gurte, Servo-Ausschnitte und Helling bleiben.
+  function scaleBy(f) {
+    if (!state.cfg.rprob || typeof state.cfg.rprob !== 'object' || !(f > 0)) return false;
+    const c = cfg(), s = v => v == null || v === '' || !isFinite(+v) ? v : r1(+v * f);
+    for (const p of c.panels) { p.x0 = s(p.x0); p.x1 = s(p.x1); }
+    for (const k of ['x0', 'x1', 'y0', 'y1']) c.hatch[k] = s(c.hatch[k]);
+    for (const b of c.boards) { b.x0 = s(b.x0); b.x1 = s(b.x1); b.y = s(b.y); b.sx = s(b.sx); b.w = s(b.w); }
+    return true;
+  }
+
   Object.assign(App, { rprobSidebar, rprobToCad: toCad });
-  window.RproSpanten = { show, render, build, exportDxf, exportCsv, toCad, _test: { offset, notch, addFoot, clipHalf, deloop, area, parts, layout, rayHit, cutCurve, develop, frGeo, ed } };
+  window.RproSpanten = { show, render, build, exportDxf, exportCsv, toCad, scaleBy, _test: { offset, notch, addFoot, clipHalf, deloop, area, parts, layout, rayHit, cutCurve, develop, frGeo, ed } };
 })();

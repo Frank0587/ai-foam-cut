@@ -81,7 +81,7 @@
   function wingList() {
     if (!Array.isArray(state.wings) || !state.wings.length) state.wings = [{ name: defaultName(1) }];
     if (!(state.activeWing >= 0 && state.activeWing < state.wings.length)) state.activeWing = 0;
-    // Sitzungsweite Kennung je Tragfläche (bleibt beim Umsortieren/Löschen anderer gleich) —
+    // Feste Kennung je Tragfläche, steht auch im Projekt (bleibt beim Umsortieren/Löschen anderer gleich) —
     // z. B. für die Tragflächen-Auswahl im CAD-Import.
     state.wings.forEach(w => { if (!w.id) w.id = 'w' + (++wingSeq); });
     return state.wings;
@@ -259,15 +259,24 @@
   function serializeWings(encode) {
     const L = wingList();
     captureWing(L[state.activeWing]);
-    return L.map((w, i) => Object.assign({ name: wingName(i) },
+    // id mitspeichern: Bauteile in „Aerodynamik“, AVL, Rumpf-Leitwerk und Ausschnitte verweisen darauf
+    return L.map((w, i) => Object.assign({ id: w.id, name: wingName(i) },
       encode(w.root, w.segments, w.spars || []),
       { cfg: JSON.parse(JSON.stringify(w.cfg || {})) }));
   }
   // Nach loadProject: recs = [{name, root, segments, spars, cfg}] (bereits dekodiert).
   function restoreWings(recs, active) {
     if (!Array.isArray(recs) || !recs.length) { resetWings(); captureWing(state.wings[0]); return; }
+    const num = id => { const m = /^w(\d+)$/.exec(id || ''); return m ? +m[1] : 0; }, ids = recs.map(r => num(r.id));
+    if (ids.some((n, i) => !n || ids.indexOf(n) !== i)) {      // Projekt ohne Kennungen (vor 2026-12-13): nach der Reihenfolge, ab der kleinsten, auf die es verweist
+      const c = state.cfg, refs = [c.aeroParts].concat((Array.isArray(c.aeroPlanes) ? c.aeroPlanes : []).map(p => p && p.data && p.data.aeroParts))
+        .reduce((a, L) => a.concat(Array.isArray(L) ? L.map(p => num(p && p.wing)) : []), []).filter(n => n > 0);
+      const lo = refs.length ? Math.min(...refs) : 0, ok = lo > 0 && Math.max(...refs) < lo + recs.length;
+      recs.forEach((r, i) => { ids[i] = ok ? lo + i : ++wingSeq; });
+    }
+    wingSeq = Math.max(wingSeq, ...ids);
     state.wings = recs.map((r, i) => ({
-      name: (r.name && String(r.name).trim()) || defaultName(i + 1),
+      id: 'w' + ids[i], name: (r.name && String(r.name).trim()) || defaultName(i + 1),
       root: r.root, segments: r.segments, spars: r.spars || [], cfg: r.cfg || {},
       pathEdit: {}, negEdit: {}, negBurnEdit: {}, profBase: {}, activeSeg: 0, activeSpar: null
     }));

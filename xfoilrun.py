@@ -7,7 +7,7 @@ Gemeinsam genutzt von launcher.py und .claude/dev_server.py (electron/server.js
 hat eine eigene Node-Fassung derselben Logik).
 
 GET  -> {"ok": true, "exe": Pfad oder null}
-POST {"name", "pts": [[x,y],...], "exe"?, "cores"?, "jobs": [{Re, type, ncrit, a0, a1, da, mach, iter, pts?, name?}]}
+POST {"name", "pts": [[x,y],...], "exe"?, "cores"?, "jobs": [{Re, type, ncrit, a0, a1, da, mach, iter, trip?: [oben, unten], pts?, name?}]}
      cores = gleichzeitige XFOIL-Prozesse (0/fehlt = alle CPU-Kerne)
      -> {"ok": true, "results": [{"Re", "type", "ncrit", "pts": [{alpha, cl, cd, cdp, cm, xtrU, xtrL}]} | null]}
 """
@@ -225,7 +225,9 @@ def _run_one(exe, name, P, job):
         head = ["PLOP", "G F", "", "LOAD foil.dat", "PANE", "OPER", "TYPE %d" % typ]
         if visc:
             head += ["VISC %.6g" % Re]
-        head += ["MACH %.4f" % mach, "VPAR", "N %.3f" % ncrit, "", "ITER %d" % it]
+        trip = job.get("trip")                       # erzwungener Umschlag [oben, unten] (x/c)
+        xtr = ["XTR %.4f %.4f" % tuple(_num(v, 1, 0.01, 1) for v in trip)] if isinstance(trip, list) and len(trip) == 2 else []
+        head += ["MACH %.4f" % mach, "VPAR", "N %.3f" % ncrit] + xtr + ["", "ITER %d" % it]
         if job.get("dump"):
             return _run_dump(exe, d, head, job, visc, Re, ncrit)
         if job.get("points"):

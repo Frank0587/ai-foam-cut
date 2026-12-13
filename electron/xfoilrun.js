@@ -144,7 +144,9 @@ async function runOne(exe, name, P, job) {
     const visc = job.visc !== false;
     const head = ['PLOP', 'G F', '', 'LOAD foil.dat', 'PANE', 'OPER', 'TYPE ' + typ];
     if (visc) head.push('VISC ' + Re);
-    head.push('MACH ' + mach.toFixed(4), 'VPAR', 'N ' + ncrit.toFixed(3), '', 'ITER ' + it);
+    head.push('MACH ' + mach.toFixed(4), 'VPAR', 'N ' + ncrit.toFixed(3));
+    if (Array.isArray(job.trip) && job.trip.length === 2) head.push('XTR ' + job.trip.map(v => num(v, 1, 0.01, 1).toFixed(4)).join(' '));   // erzwungener Umschlag [oben, unten]
+    head.push('', 'ITER ' + it);
     if (job.dump) return await runDump(exe, d, head, job, visc, Re, ncrit);
     if (job.points) {                    // Einzelpunkte (Profiloptimierung), je Liste ein Prozess
       const pq = job.points || {};

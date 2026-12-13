@@ -165,7 +165,18 @@
     // Fixieren: top = Draufsicht (halbe Breite), side = Seitenansicht (Ober-/Unterkante), wid = Dickenlinie (Y der breitesten
     // Stelle der Ei-/Dreieck-Spanten), fr = alle Spanten (einzeln: f.pin). snap/wsnap = festgehaltener Stand.
     rproFix: { top: false, side: false, wid: false, fr: false },
+    // Grundkörper (rpbase.js): ein Netz ist 1:1 der Rumpf, bearbeitet nur über Korrekturen. null = parametrischer Rumpf aus
+    // Umrissen + Spanten (bleiben unberührt erhalten). Das Netz selbst liegt NICHT hier (Rückgängig-Schnappschüsse wären
+    // Megabytes groß), sondern in BASES; id verknüpft beide. { id, name, side, tol (mm), sc {x,y,z} Maßstab,
+    // out {top, bot, w, yw: [{x, d, rl, rr}]} Umriss-Korrekturen, fr [{x, rl, rr, pts: [{s, dy, dz, r}]}] Spantlagen/-korrekturen }
+    rproBaseEd: null,
+    rproBSel: null,           // Auswahl im Grundkörper-Modus { t: 'k'|'f'|'p'|'', line, k, i, fi (Spant der Spantansicht) }
+    // Feinform (Netz als parametrischer Rumpf, siehe fineCfg): Bezug Netz (BASES, id) + eingepasste Grundform fit {out, fr, fin},
+    // Schalter on (Rumpf) / finOn (Leitwerk), ausgeblendete Bereiche hide [{x0, x1, r}]. null = ohne
+    rproFine: null,
     rproColBody: '#3d7ea6', rproColFin: '#b07fd0', rproColAtt: '#5fb87f', rproColWing: '#c98a3a', rproColKh: '#8fd3f4', rproColBoom: '#9aa3ad', rproColFr: '#e2d6b8',
+    rproDrv: null,            // Antrieb & Akkus (rproAntrieb.js): Motor am Motorspant, Akkus/Einbauteile, Passprüfung — null = nie angelegt
+    rproPrint: null,          // 3D-Druck: Trennstellen + Fädelrohr-Kanäle (rproDruck.js), STL je Teil — null = nie angelegt
     rproKhHide: false,        // Kabinenhaube im 3D-Bild ausblenden (Blick in den Ausschnitt)
     // Kabinenhaube: vordere untere Ecke bei X (null = automatisch), Tiefe unter der Oberkante, Länge/Neigung der
     // unteren Linie, Winkel der vorderen/hinteren Linie, Übergangsradien, je Linie (F vorne, B unten, R hinten) gerade/Spline
@@ -1114,6 +1125,231 @@
     }
     return nodes;
   }
+  // Größter Abstand der Konturpunkte P[i0+1 .. i1−1] zur Bezierkurve C; both: auch umgekehrt (Kurvenpunkte zur Kontur
+  // P[i0..i1]) — nur so fallen Schleifen oder Beulen der Kurve zwischen den Konturpunkten auf.
+  function segDev(P, i0, i1, C, both) {
+    const B = []; for (let q = 0; q <= 24; q++) B.push(bez2(C, q / 24));
+    let worst = 0;
+    for (let i = i0 + 1; i < i1; i++) {
+      let dm = Infinity;
+      for (let q = 0; q + 1 < B.length; q++) {
+        const a = B[q], b = B[q + 1], ux = b[0] - a[0], uy = b[1] - a[1], L2 = ux * ux + uy * uy || 1e-12;
+        const t = clamp(((P[i][0] - a[0]) * ux + (P[i][1] - a[1]) * uy) / L2, 0, 1);
+        dm = Math.min(dm, Math.hypot(a[0] + ux * t - P[i][0], a[1] + uy * t - P[i][1]));
+      }
+      if (dm > worst) worst = dm;
+    }
+    if (both) for (const p of B) {
+      let dm = Infinity;
+      for (let i = i0; i < i1; i++) {
+        const a = P[i], b = P[i + 1], ux = b[0] - a[0], uy = b[1] - a[1], L2 = ux * ux + uy * uy || 1e-12;
+        const t = clamp(((p[0] - a[0]) * ux + (p[1] - a[1]) * uy) / L2, 0, 1);
+        dm = Math.min(dm, Math.hypot(a[0] + ux * t - p[0], a[1] + uy * t - p[1]));
+      }
+      if (dm > worst) worst = dm;
+    }
+    return worst;
+  }
+  // Spant krümmungsstetig nachziehen (Glätten bei der Übernahme, 2026-12-09): Knotenlagen bleiben; Grifflängen und die
+  // Tangentenwinkel der inneren Knoten (±20°, nicht an den Enden auf der Mittelebene und an der breitesten Stelle) ändern
+  // sich alle gemeinsam. Gauß-Newton/Levenberg-Marquardt auf Σ Abstand² der Konturpunkte (Kurvenparameter je Schritt neu:
+  // nächster Kurvenpunkt) + w·∫k′² ds über den ganzen Spant; Krümmungssprünge an den Knoten und k′ an den Enden auf der
+  // Spiegelebene (Grat) kosten unabhängig von w, negative Krümmung in konvexen Segmenten (convexFlags) praktisch hart.
+  // Zuerst reine Einpassung (w klein), dann w in Zehnerschritten und zuletzt per Halbierung (logarithmisch) erhöhen,
+  // solange JEDES Segment höchstens tol/3 schlechter passt als nach der Einpassung (beidseitig geprüft, auch Beulen
+  // zwischen den Konturpunkten). Vorher galt eine Grenze für den ganzen Spant mit festen w-Stufen: fast gleiche Spanten
+  // bekamen verschieden scharfe Grate (2026-12-09). Grenzen je Griff: lim(j, 'o'|'i', Richtung) (breiteste Stelle
+  // ¼ Sehne, Griffpunkte z ≤ 0,996), 2 … 90 % der Sehne.
+  // Verworfen: G2-Gleichungen je Segment (de Boor/Höllig/Sabin) mit Krümmungserhöhung an der breitesten Stelle (Spitzen,
+  // 60 s länger); nur Grifflängen mit nur Knotensprüngen (Segmente hingen in der Mitte durch, Kamm mit Spitzen); nur
+  // Grifflängen mit ∫k′² (bei Graten oben/unten blieben Sprünge bis 1,6, weil die Tangenten aus dem Netz fest waren).
+  // asp = [Höhe, Halbbreite] in mm: geglättet wird in echten Maßen (Kamm in der Spantansicht), Knoten kommen normiert.
+  // tol (mm): so viel darf die geglättete Kurve über die Einpassung hinaus von der Kontur abweichen (Glätten-Toleranz).
+  // fixT: Knoten mit fester Tangente (Enden, breiteste Stelle).
+  function g2Refine(Pn, ch, nodesN, limN, asp, tol, fixT) {
+    const sy = asp ? asp[0] : 1, sz = asp ? asp[1] : 1;
+    const P = Pn.map(p => [p[0] * sy, p[1] * sz]), nw = nodesN.map(q => ({ y: q.y * sy, z: q.z * sz, i: [q.i[0] * sy, q.i[1] * sz], o: [q.o[0] * sy, q.o[1] * sz] }));
+    const lim = (j, side, d) => { const L = Math.hypot(d[0] / sy, d[1] / sz) || 1, dn = [d[0] / sy / L, d[1] / sz / L]; return limN(j, side, dn) * Math.hypot(dn[0] * sy, dn[1] * sz); };
+    const eA = tol > 0 ? tol : 0.0015 * Math.max(sy, sz), r = g2RefineW(P, ch, nw, lim, eA, fixT || [0, nodesN.length - 1], convexFlags(P, eA));
+    if (r === nw) return nodesN;
+    return nodesN.map((q, j) => Object.assign({}, q, { i: [r[j].i[0] / sy, r[j].i[1] / sz], o: [r[j].o[0] / sy, r[j].o[1] / sz] }));
+  }
+  function g2RefineW(P, ch, nodes, lim, eAbs, fixT, cvx) {
+    const nn = nodes.length, ns = nn - 1; if (ns < 2) return nodes;
+    const unit = v => { const L = Math.hypot(v[0], v[1]); return L > 1e-12 ? [v[0] / L, v[1] / L] : null; };
+    const cr = (u, v) => u[0] * v[1] - u[1] * v[0];
+    const pos = nodes.map(q => [q.y, q.z]), tan0 = nodes.map(q => unit(q.o) || unit([-q.i[0], -q.i[1]]));
+    if (tan0.some(v => !v)) return nodes;
+    const Ls = [];
+    for (let j = 0; j < ns; j++) { const L = Math.hypot(pos[j + 1][0] - pos[j][0], pos[j + 1][1] - pos[j][1]); if (L < 1e-9 || !(ch[j + 1] > ch[j])) return nodes; Ls.push(L); }
+    // Unbekannte x: [a0, b0, a1, b1, …] Grifflängen je Segment, dann Winkel der freien Knoten
+    const free = []; for (let j = 0; j < nn; j++) if (!fixT.includes(j)) free.push(j);
+    const nh = 2 * ns, nv = nh + free.length, TH = 0.35, angIdx = new Int32Array(nn).fill(-1);
+    const lo = new Float64Array(nv), hi = new Float64Array(nv), x0 = new Float64Array(nv);
+    for (let j = 0; j < ns; j++) {
+      const L = Ls[j], d0 = tan0[j], d1 = [-tan0[j + 1][0], -tan0[j + 1][1]];
+      lo[2 * j] = lo[2 * j + 1] = 0.02 * L;
+      hi[2 * j] = Math.max(lo[2 * j], Math.min(0.9 * L, lim(j, 'o', d0))); hi[2 * j + 1] = Math.max(lo[2 * j + 1], Math.min(0.9 * L, lim(j + 1, 'i', d1)));
+      x0[2 * j] = clamp(Math.hypot(nodes[j].o[0], nodes[j].o[1]), lo[2 * j], hi[2 * j]); x0[2 * j + 1] = clamp(Math.hypot(nodes[j + 1].i[0], nodes[j + 1].i[1]), lo[2 * j + 1], hi[2 * j + 1]);
+    }
+    free.forEach((j, q) => { angIdx[j] = nh + q; lo[nh + q] = -TH; hi[nh + q] = TH; });
+    const tanOf = (x, j) => { const k = angIdx[j], t = tan0[j]; if (k < 0) return t; const c = Math.cos(x[k]), s = Math.sin(x[k]); return [c * t[0] - s * t[1], s * t[0] + c * t[1]]; };
+    const ctrl = (x, j) => { const p0 = pos[j], p3 = pos[j + 1], d0 = tanOf(x, j), e = tanOf(x, j + 1), a = x[2 * j], b = x[2 * j + 1]; return [p0, [p0[0] + d0[0] * a, p0[1] + d0[1] * a], [p3[0] - e[0] * b, p3[1] - e[1] * b], p3]; };
+    // Kurvenparameter je Konturpunkt: nächster Punkt der Kurve (96 Stellen + Parabel)
+    const idx = []; for (let j = 0; j < ns; j++) for (let i = ch[j] + 1; i < ch[j + 1]; i++) idx.push([j, i]);
+    const NF = 2 * idx.length, M = 8, NR = ns * (M + 1) - 1, JW = 10;
+    // Segmente, deren Konturpunkte alle konvex sein müssen (convexFlags): Krümmung < 0 kostet WC·k·√ds — unabhängig von w,
+    // praktisch hart. Sonst kaufte das Glätten Krümmungsruhe mit einer Hohlkehle neben dem Grat (Libelle, 2026-12-09).
+    const segCv = []; for (let j = 0; j < ns; j++) { let ok = !!cvx; if (ok) for (let i = ch[j]; i <= ch[j + 1]; i++) if (!cvx[i]) { ok = false; break; } segCv.push(ok); }
+    const NC = segCv.some(v => v) ? ns * (M + 1) : 0;
+    const params = x => {
+      const tp = new Float64Array(idx.length); let cur = -1, B = null;
+      idx.forEach(([j, i], m) => {
+        if (j !== cur) { cur = j; const C = ctrl(x, j); B = []; for (let q = 0; q <= 96; q++) B.push(bez2(C, q / 96)); }
+        const d = q => (B[q][0] - P[i][0]) ** 2 + (B[q][1] - P[i][1]) ** 2;
+        let bq = 0, bd = Infinity; for (let q = 0; q <= 96; q++) { const v = d(q); if (v < bd) { bd = v; bq = q; } }
+        let tt = bq / 96; if (bq > 0 && bq < 96) { const a = d(bq - 1), c = d(bq + 1), den = a - 2 * bd + c; if (den > 1e-30) tt += clamp(0.5 * (a - c) / den, -1, 1) / 96; }
+        tp[m] = tt;
+      });
+      return tp;
+    };
+    // Krümmung je Segment an M+1 Stellen (geschlossen: k = B'×B''/|B'|³) und Abstände dazwischen
+    const kSeg = C => {
+      const k = new Float64Array(M + 1), ds = new Float64Array(M); let pv = null;
+      for (let q = 0; q <= M; q++) {
+        const t = q / M, u = 1 - t, d1 = [0, 1].map(c => 3 * (u * u * (C[1][c] - C[0][c]) + 2 * u * t * (C[2][c] - C[1][c]) + t * t * (C[3][c] - C[2][c])));
+        const d2 = [0, 1].map(c => 6 * (u * (C[2][c] - 2 * C[1][c] + C[0][c]) + t * (C[3][c] - 2 * C[2][c] + C[1][c])));
+        const sp = Math.hypot(d1[0], d1[1]); k[q] = sp > 1e-12 ? cr(d1, d2) / (sp * sp * sp) : 0;
+        const p = bez2(C, t); if (pv) ds[q - 1] = Math.max(1e-9, Math.hypot(p[0] - pv[0], p[1] - pv[1])); pv = p;
+      }
+      return { k, ds };
+    };
+    const nrm = Math.pow(Ls.reduce((a, v) => a + v, 0), 1.5), WC = 3 * nrm, off = [0];
+    for (let j = 0; j < ns; j++) off.push(off[j] + ch[j + 1] - ch[j] - 1);
+    // Krümmungssprung an Knoten: unabhängig von w immer teuer — Sprung Δk entspricht etwa Δk·L²/8 mm Formänderung, ×10 und
+    // ×√(Konturpunkte) gegen die Abstände gewogen. So ist der Spant G2, auch wenn das Glätten früh an der Toleranz endet.
+    const WG = 10, WGj = [];
+    for (let j = 0; j + 1 < ns; j++) { const Lj = 0.5 * (Ls[j] + Ls[j + 1]), np = Math.max(1, 0.5 * (off[j + 2] - off[j])); WGj.push(WG * Lj * Lj / 8 * Math.sqrt(np)); }
+    // Enden auf der Spiegelebene (Tangente quer): gespiegelt ist die Krümmung dort nur glatt, wenn k' = 0 — sonst Spitze im
+    // Kamm am Grat (Libelle x 562: k 1,57 am Grat, 0,16 schon 0,8 mm daneben; 2026-12-09). Gleich gewichtet wie die Knoten.
+    const mirE = [0, ns - 1].map(j => { const tq = tan0[j === 0 ? 0 : nn - 1]; if (Math.abs(tq[0]) > 1e-3) return 0; const np = Math.max(1, off[j + 1] - off[j]); return WG * Ls[j] * Ls[j] / 8 * Math.sqrt(np); });
+    // je Segment: Abstände seiner Konturpunkte und Krümmungsstellen (für die Ableitungen nur betroffene Segmente neu)
+    const segOf = (x, j, tp) => {
+      const C = ctrl(x, j), f = new Float64Array(2 * (off[j + 1] - off[j]));
+      for (let m = off[j], q = 0; m < off[j + 1]; m++, q++) { const i = idx[m][1], b = bez2(C, tp[m]); f[2 * q] = b[0] - P[i][0]; f[2 * q + 1] = b[1] - P[i][1]; }
+      return { f, K: kSeg(C) };
+    };
+    const segAll = (x, tp) => { const SD = []; for (let j = 0; j < ns; j++) SD.push(segOf(x, j, tp)); return SD; };
+    // Residuen: [Abstände x/y je Konturpunkt | √w·Glättemaß]; Glättemaß ∫k′² ds diskret × Lges³ (dimensionslos)
+    const asm = (SD, w) => {
+      const r = new Float64Array(NF + NR + NC + 2), sw = Math.sqrt(w) * nrm;
+      for (let j = 0; j < ns; j++) r.set(SD[j].f, 2 * off[j]);
+      const K = SD.map(d => d.K);
+      for (let j = 0; j < ns; j++) {
+        const { k, ds } = K[j], r0 = NF + j * (M + 1);
+        for (let q = 0; q < M; q++) r[r0 + q] = sw * (k[q + 1] - k[q]) / Math.sqrt(ds[q]);
+        if (j + 1 < ns) r[r0 + M] = (sw * JW / Math.sqrt(0.5 * (ds[M - 1] + K[j + 1].ds[0])) + WGj[j]) * (K[j + 1].k[0] - k[M]);
+        if (NC && segCv[j]) for (let q = 0; q <= M; q++) if (k[q] < 0) r[NF + NR + j * (M + 1) + q] = WC * k[q] * Math.sqrt(0.5 * (ds[Math.max(0, q - 1)] + ds[Math.min(M - 1, q)]));
+      }
+      if (mirE[0]) r[NF + NR + NC] = (sw * JW / Math.sqrt(K[0].ds[0]) + mirE[0]) * (K[0].k[1] - K[0].k[0]);
+      if (mirE[1]) r[NF + NR + NC + 1] = (sw * JW / Math.sqrt(K[ns - 1].ds[M - 1]) + mirE[1]) * (K[ns - 1].k[M - 1] - K[ns - 1].k[M]);
+      return r;
+    };
+    const res = (x, tp, w) => asm(segAll(x, tp), w);
+    const ss = (r, a, b) => { let s = 0; for (let i = a; i < b; i++) s += r[i] * r[i]; return s; };
+    const lm = (xs, w) => {
+      let x = Float64Array.from(xs), tp = params(x), SD = segAll(x, tp), r = asm(SD, w), c = ss(r, 0, r.length), mu = 1e-3;
+      for (let it = 0; it < 40; it++) {
+        const J = [];
+        for (let v = 0; v < nv; v++) {
+          const dl = v < nh ? 1e-6 * Math.max(1, x[v]) : 1e-6, x2 = Float64Array.from(x); x2[v] += dl;
+          const SD2 = SD.slice(), nj = v < nh ? -1 : free[v - nh];
+          for (const j of (v < nh ? [v >> 1] : [nj - 1, nj])) if (j >= 0 && j < ns) SD2[j] = segOf(x2, j, tp);
+          const r2 = asm(SD2, w), col = new Float64Array(r.length); for (let k = 0; k < r.length; k++) col[k] = (r2[k] - r[k]) / dl; J.push(col);
+        }
+        const A = Array.from({ length: nv }, () => new Float64Array(nv)), g = new Float64Array(nv);
+        for (let u = 0; u < nv; u++) { let s = 0; for (let k = 0; k < r.length; k++) s += J[u][k] * r[k]; g[u] = s; for (let v = u; v < nv; v++) { let s2 = 0; for (let k = 0; k < r.length; k++) s2 += J[u][k] * J[v][k]; A[u][v] = A[v][u] = s2; } }
+        for (let u = 0; u < nv; u++) A[u][u] += mu * (A[u][u] + 1e-12);
+        const d = g.map(v => -v);   // Gauß ohne Pivot (positiv definit)
+        for (let i = 0; i < nv; i++) for (let rr = i + 1; rr < nv; rr++) { const f = A[rr][i] / (A[i][i] || 1e-300); if (!f) continue; for (let k = i; k < nv; k++) A[rr][k] -= f * A[i][k]; d[rr] -= f * d[i]; }
+        for (let i = nv - 1; i >= 0; i--) { let v = d[i]; for (let k = i + 1; k < nv; k++) v -= A[i][k] * d[k]; d[i] = v / (A[i][i] || 1e-300); }
+        const xn = x.map((v, k) => clamp(v + d[k], lo[k], hi[k])), tpn = params(xn), SDn = segAll(xn, tpn), rn = asm(SDn, w), cn = ss(rn, 0, rn.length);
+        if (isFinite(cn) && cn < c) { const rel = (c - cn) / (c || 1); x = xn; tp = tpn; SD = SDn; r = rn; c = cn; mu = Math.max(1e-9, mu / 3); if (rel < 1e-9) break; }
+        else { mu *= 4; if (mu > 1e8) break; }
+      }
+      return x;
+    };
+    const segE = x => { const e = []; for (let j = 0; j < ns; j++) e.push(segDev(P, ch[j], ch[j + 1], ctrl(x, j), true)); return e; };
+    // Gewicht so wählen, dass Glättemaß und Passung am Anfang gleich viel zählen, dann je Stufe ×10
+    const r0 = res(x0, params(x0), 1), wb = (ss(r0, 0, NF) + 1e-10) / (ss(r0, NF, NF + NR) + 1e-30);
+    // Erst bestmöglich einpassen (G2 und konvex, kaum Glättemaß), dann glätten, solange die Kurve höchstens tol/3 schlechter
+    // passt. Vorher durfte das Glätten tol über der Anfangs-Einpassung verbrauchen — Grat 0,6 mm zu voll, daneben 0,4 mm
+    // eingefallen (Libelle, 2026-12-09).
+    // Schranke je Segment: ein Segment, das gut passt (Grat), wird nicht schlechter, nur weil anderswo am Spant mehr
+    // Abweichung bleibt. w stufenlos (Zehnerschritte, dann Halbierung in log w): fast gleiche Querschnitte ergeben fast
+    // gleiche Spanten — in Zehnerstufen sprang der Grat zwischen Nachbarspanten um 0,5 mm.
+    let xf = lm(x0, 1e-4 * wb); if (!xf.every(isFinite)) xf = x0;
+    const thr = segE(xf).map(e => e + eAbs / 3), okX = x => x.every(isFinite) && segE(x).every((e, j) => e <= thr[j]);
+    let best = xf, wOk = 0, wBad = 0;
+    for (const w of [1e-3, 1e-2, 0.1, 1, 10, 100, 1e3].map(v => v * wb)) {
+      const x = lm(best, w);
+      if (!okX(x)) { wBad = w; break; }
+      best = x; wOk = w;
+    }
+    if (wBad) for (let k = 0, lo = wOk || 1e-4 * wb; k < 3; k++) {
+      const w = Math.sqrt(lo * wBad), x = lm(best, w);
+      if (okX(x)) { best = x; lo = w; } else wBad = w;
+    }
+    if (best === x0) return nodes;
+    return nodes.map((q, j) => {
+      const t = tanOf(best, j), o = j < ns ? [t[0] * best[2 * j], t[1] * best[2 * j]] : q.o, i = j > 0 ? [-t[0] * best[2 * j - 1], -t[1] * best[2 * j - 1]] : q.i;
+      return Object.assign({}, q, { o, i });
+    });
+  }
+  // Knotenlagen für das Glätten (2026-12-09): m Knoten oben (0 … breiteste Stelle) bzw. unten, gleichmäßig im Maß
+  // ∫ (1 + |k|·L) ds (k in mm, L = Sehne des Teils) — dichter, wo die Kontur stark gekrümmt ist (verrundete Kante oben
+  // und unten an der Mittelebene). Rückgabe als Anteil der Bogenlänge (normiert, wie atFrac in fitFixed).
+  // Gleichmäßig verteilt reichte es an Graten nicht (Kante, Hohlkehle, Flanke in einem Segment); gierig an die größte
+  // Abweichung gesetzt landeten Knoten 1–3 mm vor der Mittelebene (Kerbe im gespiegelten Spant). Mit √(1 + |k|·L) und
+  // gemeinsamer Lage für alle Spanten (Median) saß der erste Knoten im Rumpfboot 20 mm unter dem Grat: ein Segment für
+  // Grat und Flanke -> Grat 0,4 mm zu voll. Jetzt je Spant (fromMesh), Knoten 1 liegt am Ende des Grats (2026-12-09).
+  function widestIdx(P, yN) {
+    const n = P.length; let zm = 0; for (const p of P) zm = Math.max(zm, p[1]);
+    let wi = -1; for (let i = 1; i < n - 1; i++) if (P[i][1] >= 0.97 * zm && (wi < 0 || Math.abs(P[i][0] - yN) < Math.abs(P[wi][0] - yN))) wi = i;
+    return wi < 0 ? n >> 1 : wi;
+  }
+  function curvFrac(P, yN, asp, m, upper) {
+    const n = P.length, wi = widestIdx(P, yN), H = asp ? asp[0] : 1, W = asp ? asp[1] : 1, Pw = P.map(p => [p[1] * W, p[0] * H]);
+    const [a, b] = upper ? [0, wi] : [wi, n - 1], arc = [0], mes = [0];
+    if (b - a < 2) return Array.from({ length: m }, (_, k) => (k + 1) / (m + 1));
+    for (let i = a + 1; i <= b; i++) arc.push(arc[arc.length - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
+    // Nachbarn über die Enden hinaus gespiegelt (Grat auf der Spiegelebene): ohne Spiegelpunkt sah das Maß eine scharfe Kante
+    // oben fast gar nicht — Knoten 1 saß 11 mm unter dem Grat der Libelle (x 544), der Grat wurde 0,5 mm zu voll.
+    const at = j => j < 0 ? [-Pw[-j][0], Pw[-j][1]] : j > n - 1 ? [-Pw[2 * (n - 1) - j][0], Pw[2 * (n - 1) - j][1]] : Pw[j];
+    const Lw = Math.hypot(Pw[b][0] - Pw[a][0], Pw[b][1] - Pw[a][1]), kk = i => Math.abs(menger(at(i - 3), Pw[i], at(i + 3))) || 0;
+    let kp = kk(a);
+    for (let i = a + 1; i <= b; i++) { const kc = kk(i), q = i - a; mes.push(mes[q - 1] + (arc[q] - arc[q - 1]) * (1 + 0.5 * (kp + kc) * Lw)); kp = kc; }
+    const Mt = mes[mes.length - 1], L = arc[arc.length - 1] || 1;
+    const inv = tg => { let i = 1; while (i < mes.length - 1 && mes[i] < tg) i++; const f = (tg - mes[i - 1]) / ((mes[i] - mes[i - 1]) || 1); return (arc[i - 1] + f * (arc[i] - arc[i - 1])) / L; };
+    const out = Array.from({ length: m }, (_, q) => inv(Mt * (q + 1) / (m + 1)));
+    // Grat an der Spiegelebene (verrundete Kante): dreht die Kontur in den ersten 2,5 mm um ≥ 0,12 rad und ist das der größte
+    // Teil der Drehung bis 6 mm, liegt der Endknoten höchstens dort; die übrigen teilen den Rest im Maß. Sonst saß er im Rumpf-
+    // boot der Libelle unten 4–6 mm vom Grat, ein Segment für Grat und Flanke: Grat halb so scharf wie im Netz (2026-12-10).
+    if (m >= 2) {
+      const sg = upper ? 1 : -1; let i = upper ? a : b, s = 0, th2 = 0, th6 = 0, iA = -1;   // Tangente am Grat: quer zur Spiegelebene (Winkel 0)
+      while (i + sg >= a && i + sg <= b && s < 6) {
+        const j = i + sg, dx = Pw[j][0] - Pw[i][0], dy = Pw[j][1] - Pw[i][1], ds = Math.hypot(dx, dy);
+        if (ds > 0) { const d = Math.abs(Math.atan2(dy, dx)); s += ds; th6 = d; if (s <= 2.5) { th2 = d; iA = j; } }
+        i = j;
+      }
+      if (iA >= 0 && th2 >= 0.12 && th2 >= 0.6 * th6) {
+        const fA = arc[iA - a] / L, mA = mes[iA - a];
+        if (upper && out[0] > fA) { out[0] = fA; for (let q = 1; q < m; q++) out[q] = inv(mA + (Mt - mA) * q / m); }
+        if (!upper && out[m - 1] < fA) { out[m - 1] = fA; for (let q = 0; q < m - 1; q++) out[q] = inv(mA * (q + 1) / m); }
+      }
+    }
+    return out;
+  }
   // Tangente der Kontur bei Index i aus einem Fenster von ±2 % der Bogenlänge (mindestens ±2 Punkte).
   function contourDir(P, i) {
     const n = P.length; let tot = 0; for (let k = 1; k < n; k++) tot += Math.hypot(P[k][0] - P[k - 1][0], P[k][1] - P[k - 1][1]);
@@ -1150,7 +1386,8 @@
   // Fester Knotenaufbau: oben, nu Knoten (gleiche Bogenlänge), breiteste Stelle bei yN (z = 1, senkrechte Tangente),
   // nl Knoten, unten. Tangenten aus der Kontur, Griffe = Sehne/3. eu/el = Abweichung oberer/unterer Teil (normiert).
   // ends: Spitzen oben/unten erhalten (Endtangente aus der Kontur statt waagrecht, wenn sie mehr als 12° davon abweicht).
-  function fitFixed(P, yN, nu, nl, frac, ends) {
+  // g2: krümmungsstetig einpassen (Glätten bei der Übernahme), Krümmung je Knoten aus der (geglätteten) Kontur.
+  function fitFixed(P, yN, nu, nl, frac, ends, g2) {
     const n = P.length; let zm = 0; for (const p of P) zm = Math.max(zm, p[1]);
     // breiteste Stelle: im Band ≥ 97 % der Breite so nah wie möglich an der geglätteten Dickenlinie yN
     let wi = -1; for (let i = 1; i < n - 1; i++) if (P[i][1] >= 0.97 * zm && (wi < 0 || Math.abs(P[i][0] - yN) < Math.abs(P[wi][0] - yN))) wi = i;
@@ -1212,7 +1449,16 @@
       chosen = [0].concat(frac.u.map(f => atFrac(0, wi, f)), [wi], frac.l.map(f => atFrac(wi, n - 1, f)), [n - 1]);
       for (let k = 1; k < chosen.length; k++) if (chosen[k] < chosen[k - 1]) chosen[k] = chosen[k - 1];
     } else { fill(0, wi, nu); fill(wi, n - 1, nl); }
-    const nodes = make(chosen), jw = chosen.indexOf(wi);
+    let nodes = make(chosen); const jw = chosen.indexOf(wi);
+    if (g2) {   // krümmungsstetig nachziehen; Griffgrenzen wie capW/capH
+      const lim = (j, side, d) => {
+        const q = nodes[j];
+        if (chosen[j] === wi) { const k = side === 'o' ? j + 1 : j - 1; return k >= 0 && k < nodes.length ? 0.25 * Math.hypot(nodes[k].y - q.y, nodes[k].z - q.z) : 0; }
+        return d[1] > 1e-12 ? Math.max(0, (ZC - q.z) / d[1]) : Infinity;
+      };
+      nodes = g2Refine(P, chosen, nodes, lim, g2.asp || null, g2.tol, [0, jw, nodes.length - 1])
+        .map((q, j) => chosen[j] === wi ? q : Object.assign(q, { i: capH(q, q.i), o: capH(q, q.o) }));   // gedrehte Tangenten: Griffe wieder unter 0,996
+    }
     const fu = chosen.slice(1, jw).map(i => (arc[i] - arc[0]) / ((arc[wi] - arc[0]) || 1)), fl = chosen.slice(jw + 1, -1).map(i => (arc[i] - arc[wi]) / ((arc[n - 1] - arc[wi]) || 1));
     return { nodes, eu: nodeErr(P, chosen, nodes, 0, jw), el: nodeErr(P, chosen, nodes, jw, chosen.length - 1), frac: { u: fu, l: fl } };
   }
@@ -1242,6 +1488,326 @@
       if (worst <= tol || wk < 0 || chosen.length >= maxN) return { nodes, err: worst };
       chosen.push(wk); chosen.sort((a, b) => a - b); nodes = make();
     }
+  }
+  // ---- Glätten bei der Übernahme aus dem Netz (2026-12-06) --------------------------------------------------------------
+  // Nutzer: „Optionen, um die Spanten bei der Übernahme in parametrisch zu glätten, dass nicht Fehler des Netzes übernommen
+  // werden. Spanten und auch die Ansichten so gut es geht krümmungsstetig, außer es muss wegen der Geometrie eine Umkehr sein.“
+  // Weg: Messdaten (Querschnitte, Umriss-Messwerte) erst in einem Schlauch der zulässigen Abweichung glätten, dann wie bisher
+  // einpassen — Spanten dabei krümmungsstetig (fitFixed g2: g2Refine), Umrisse danach im Rahmen der Toleranz
+  // ausgeglichen (fairOutLine).
+  // Band-Matrix A (symmetrisch positiv definit, Halbbandbreite BW, A[i][j − i + BW]) an Ort und Stelle zerlegen (ohne Pivot,
+  // Faktoren unten abgelegt) und damit A·x = b lösen (b wird überschrieben und zurückgegeben).
+  function bandFactor(A, BW) {
+    const n = A.length;
+    for (let i = 0; i < n; i++) {
+      const piv = A[i][BW] || 1e-300, hi = Math.min(n - 1, i + BW);
+      for (let r = i + 1; r <= hi; r++) {
+        const f = A[r][i - r + BW] / piv; A[r][i - r + BW] = f; if (!f) continue;
+        for (let c = i + 1; c <= hi; c++) A[r][c - r + BW] -= f * A[i][c - i + BW];
+      }
+    }
+  }
+  function bandSubst(A, b, BW) {
+    const n = A.length;
+    for (let i = 0; i < n; i++) for (let r = i + 1; r <= Math.min(n - 1, i + BW); r++) b[r] -= A[r][i - r + BW] * b[i];
+    for (let i = n - 1; i >= 0; i--) { let v = b[i]; for (let c = i + 1; c <= Math.min(n - 1, i + BW); c++) v -= A[i][c - i + BW] * b[c]; b[i] = v / (A[i][BW] || 1e-300); }
+    return b;
+  }
+  // Polylinie p (2D, mm, gleichmäßig nach Bogenlänge geteilt) im Toleranzschlauch glätten: Punkt i wandert nur längs dir[i]
+  // um u[i], |u[i]| < tol. Minimiert ∫(dk/ds)² ds mit k = Kreiskrümmung durch je drei Nachbarpunkte (Menger): für Punkte
+  // auf einem Kreis genau 1/R, gleich wie sie verteilt sind. Kreisbögen bleiben rund, Wellen, Facetten und Stufen kleiner
+  // als tol verschwinden; was mehr als tol ausmacht (auch eine Krümmungsumkehr der Form), bleibt. fix[i]: Punkt steht.
+  // mirA/mirB: Anfang/Ende liegt auf der Symmetrieebene z = 0 — der gespiegelte Nachbar wandert mit (Tangente dort quer).
+  // Erste Fassung minimierte Σ(N·Δ³p)²: die Energie hing an der Punktverteilung, und die ist nach dem Verschieben nie ganz
+  // gleichmäßig -> die Kurve wanderte langsam im Schlauch hin und her (Krümmung 0,019…0,031 statt 0,020 am Testkreis).
+  // lc (mm, optional): Grenzwellenlänge — dazu β·∫u² ds mit β = (2π/lc)⁶: Abweichungen, deren Wellenlänge kürzer ist
+  // (Facetten, Dellen), verschwinden, längere Formen bleiben. Nur ∫k′² im Schlauch formte echte Geometrie um: an einem
+  // Grat (Rumpfrücken der Libelle) Kante 0,3 mm tiefer, daneben breiter, 10 mm daneben 0,4 mm eingefallen (2026-12-09).
+  // cvx (optional, je Punkt): dort darf die Kurve nicht hohl werden (Krümmung < 0 -> Strafterm, praktisch hart). Ohne das
+  // schwang ∫k′² neben einem Grat über: Hohlkehle 4–6 mm neben dem Rumpfrücken der Libelle (2026-12-09).
+  // tf (optional, je Punkt): Schlauchweite tol·tf[i] (Grat an der Spiegelebene: enger).
+  function tubeSmooth(p, dir, tol, fix, mirA, mirB, lc, cvx, tf) {
+    const n = p.length; if (n < 5 || !(tol > 0)) return p.map(q => q.slice());
+    const MR = q => [q[0], -q[1]], E = [];
+    if (mirA) E.push({ b: MR(p[1]), v: 1, d: MR(dir[1]) });
+    for (let i = 0; i < n; i++) E.push({ b: p[i], v: i, d: dir[i] });
+    if (mirB) E.push({ b: MR(p[n - 2]), v: n - 2, d: MR(dir[n - 2]) });
+    const NE = E.length, BW = 3, isF = i => !!(fix && fix[i]);
+    let hm = 0; for (let i = 1; i < n; i++) hm += Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]); hm /= n - 1;
+    const dl = 1e-4 * (hm || 1);
+    const posAll = u => E.map(e => [e.b[0] + u[e.v] * e.d[0], e.b[1] + u[e.v] * e.d[1]]);
+    const bh = lc > 0 ? Math.pow(2 * Math.PI / lc, 6) * (hm || 1) : 0, fid = u => { let s = 0; if (bh) for (const v of u) s += v * v; return bh * s; };
+    const fair = u => { const P = posAll(u); let s = 0, k0 = null; for (let e = 1; e + 1 < NE; e++) { const k = menger(P[e - 1], P[e], P[e + 1]); if (k0 !== null) { const h = Math.hypot(P[e][0] - P[e - 1][0], P[e][1] - P[e - 1][1]) || 1e-9; s += (k - k0) * (k - k0) / h; } k0 = k; } return s; };
+    const WC = cvx ? 30 / (hm || 1) : 0, hAt = (P, e) => 0.5 * (Math.hypot(P[e][0] - P[e - 1][0], P[e][1] - P[e - 1][1]) + Math.hypot(P[e + 1][0] - P[e][0], P[e + 1][1] - P[e][1])) || 1e-9;
+    const hinge = u => { if (!WC) return 0; const P = posAll(u); let s = 0; for (let e = 1; e + 1 < NE; e++) { if (!cvx[E[e].v]) continue; const k = menger(P[e - 1], P[e], P[e + 1]); if (k < 0) s += WC * WC * k * k * hAt(P, e); } return s; };
+    const energy = u => fair(u) + fid(u) + hinge(u);
+    let u = new Float64Array(n);
+    for (let gn = 0; gn < 12; gn++) {
+      // Krümmung und ihre Ableitung nach den Verschiebungen (zentrale Differenzen je beteiligter Variable)
+      const P = posAll(u), K = [], G = [];
+      for (let e = 1; e + 1 < NE; e++) {
+        const tri = [e - 1, e, e + 1], g = new Map();
+        K.push(menger(P[e - 1], P[e], P[e + 1]));
+        for (const q of tri) {
+          const v = E[q].v; if (g.has(v) || isF(v)) continue;
+          const f = s => { const T = tri.map(w => E[w].v === v ? [P[w][0] + s * E[w].d[0], P[w][1] + s * E[w].d[1]] : P[w]); return menger(T[0], T[1], T[2]); };
+          g.set(v, (f(dl) - f(-dl)) / (2 * dl));
+        }
+        G.push(g);
+      }
+      // Gauß-Newton: r_j = (k_{j+1} − k_j)/√h, min ½‖r + J·du‖² im Schlauch
+      const M = Array.from({ length: n }, () => new Float64Array(2 * BW + 1)), R = new Float64Array(n);
+      let Ecur = 0;
+      for (let j = 0; j + 1 < K.length; j++) {
+        const h = Math.hypot(P[j + 2][0] - P[j + 1][0], P[j + 2][1] - P[j + 1][1]) || 1e-9, w = 1 / Math.sqrt(h), r = (K[j + 1] - K[j]) * w, row = new Map();
+        for (const [v, c] of G[j + 1]) row.set(v, (row.get(v) || 0) + c * w);
+        for (const [v, c] of G[j]) row.set(v, (row.get(v) || 0) - c * w);
+        Ecur += r * r;
+        for (const [a, ca] of row) { R[a] -= ca * r; for (const [b, cb] of row) M[a][b - a + BW] += ca * cb; }
+      }
+      if (WC) for (let j = 0; j < K.length; j++) {   // hohl, wo es nicht sein darf: r = WC·k·√h
+        const e = j + 1; if (!cvx[E[e].v] || !(K[j] < 0)) continue;
+        const w = WC * Math.sqrt(hAt(P, e)), r = K[j] * w; Ecur += r * r;
+        for (const [a, ca] of G[j]) { R[a] -= ca * w * r; for (const [b, cb] of G[j]) M[a][b - a + BW] += ca * cb * w * w; }
+      }
+      if (!(Ecur > 1e-300)) break;
+      for (let i = 0; i < n; i++) if (!isF(i)) { M[i][BW] += bh; R[i] -= bh * u[i]; }   // Nähe zur Kontur (lc)
+      Ecur += fid(u);
+      for (let i = 0; i < n; i++) { R[i] /= Ecur; for (let c = 0; c <= 2 * BW; c++) M[i][c] /= Ecur; }
+      // Grenzen nie genau 0: liegt ein Punkt nach Rundung genau auf dem Schlauchrand, teilte der Löser durch 0 (NaN-Spanten
+      // an der Libellen-Nase, 2026-12-09)
+      const eg = 1e-9 * tol, tw = i => tf ? tol * tf[i] : tol, lo = Float64Array.from(u, (v, i) => Math.min(-tw(i) - v, -eg)), hi = Float64Array.from(u, (v, i) => Math.max(tw(i) - v, eg));
+      const du = boxQP(M, R, lo, hi, fix, BW);
+      let s = 1, un = u, ok = false;
+      for (let k = 0; k < 6; k++) { un = u.map((v, i) => v + s * du[i]); if (energy(un) < Ecur) { ok = true; break; } s *= 0.5; }
+      if (!ok) break;
+      let mx = 0; for (let i = 0; i < n; i++) { un[i] = clamp(un[i], -tw(i), tw(i)); mx = Math.max(mx, Math.abs(un[i] - u[i])); }
+      u = un;
+      if (mx < 1e-4 * tol) break;
+    }
+    if (u.some(v => !isFinite(v))) return p.map(q => q.slice());   // Sicherung: lieber ungeglättet als kaputt
+    return p.map((q, i) => [q[0] + u[i] * dir[i][0], q[1] + u[i] * dir[i][1]]);
+  }
+  // Signierte Krümmung des Kreises durch a, b, c (Menger).
+  function menger(a, b, c) {
+    const abx = b[0] - a[0], aby = b[1] - a[1], acx = c[0] - a[0], acy = c[1] - a[1];
+    const d = Math.hypot(abx, aby) * Math.hypot(c[0] - b[0], c[1] - b[1]) * Math.hypot(acx, acy);
+    return d > 1e-300 ? 2 * (abx * acy - aby * acx) / d : 0;
+  }
+  // min ½xᵀMx − Rᵀx mit lo < x < hi (lo < 0 < hi), fix[i]: x_i = 0; M symmetrisch, Band (BW). Primal-duales
+  // Innere-Punkte-Verfahren (Mehrotra, eine Zerlegung je Schritt): x bleibt immer streng innerhalb der Grenzen. Ein
+  // Aktive-Mengen-Verfahren kreiste bei dieser Matrix (keine M-Matrix) und endete außerhalb des Schlauchs; ein reines
+  // Barriere-Verfahren brauchte rund 100 Newton-Schritte. M, R so skaliert, dass der Optimalwert in [−½, 0] liegt.
+  function boxQP(M, R, lo, hi, fix, BW) {
+    const n = R.length, fx = Uint8Array.from({ length: n }, (_, i) => fix && fix[i] ? 1 : 0);
+    let nf = 0, Rn = 0; for (let i = 0; i < n; i++) if (!fx[i]) { nf++; Rn = Math.max(Rn, Math.abs(R[i])); }
+    const x = new Float64Array(n); if (!nf) return x;
+    const z = new Float64Array(n), y = new Float64Array(n), rd = new Float64Array(n), s = new Float64Array(n), w = new Float64Array(n);
+    const A = Array.from({ length: n }, () => new Float64Array(2 * BW + 1));
+    for (let i = 0; i < n; i++) if (!fx[i]) { z[i] = 1; y[i] = 1; }
+    // größte Schrittweite, bei der s, w, z, y positiv bleiben
+    const stepLen = (dx, dz, dy) => {
+      let a = 1;
+      for (let i = 0; i < n; i++) {
+        if (fx[i]) continue;
+        if (dx[i] < 0) a = Math.min(a, -s[i] / dx[i]); else if (dx[i] > 0) a = Math.min(a, w[i] / dx[i]);
+        if (dz[i] < 0) a = Math.min(a, -z[i] / dz[i]);
+        if (dy[i] < 0) a = Math.min(a, -y[i] / dy[i]);
+      }
+      return a;
+    };
+    for (let it = 0; it < 80; it++) {
+      let mu = 0, rmax = 0;
+      for (let i = 0; i < n; i++) {
+        if (fx[i]) { rd[i] = 0; continue; }
+        let v = -R[i] - z[i] + y[i]; for (let c = Math.max(0, i - BW); c <= Math.min(n - 1, i + BW); c++) v += M[i][c - i + BW] * x[c];
+        rd[i] = v; s[i] = x[i] - lo[i]; w[i] = hi[i] - x[i];
+        mu += s[i] * z[i] + w[i] * y[i]; rmax = Math.max(rmax, Math.abs(v));
+      }
+      mu /= 2 * nf;
+      if (mu < 1e-13 && rmax < 1e-10 * (1 + Rn)) break;
+      for (let i = 0; i < n; i++) { A[i].set(M[i]); if (!fx[i]) A[i][BW] += z[i] / s[i] + y[i] / w[i]; }
+      for (let i = 0; i < n; i++) if (fx[i]) { for (let c = Math.max(0, i - BW); c <= Math.min(n - 1, i + BW); c++) { A[i][c - i + BW] = 0; A[c][i - c + BW] = 0; } A[i][BW] = 1; }
+      bandFactor(A, BW);
+      // Prädiktor (affin, Ziel μ = 0)
+      const dxa = new Float64Array(n); for (let i = 0; i < n; i++) dxa[i] = fx[i] ? 0 : -rd[i] - z[i] + y[i];
+      bandSubst(A, dxa, BW);
+      const dza = new Float64Array(n), dya = new Float64Array(n);
+      for (let i = 0; i < n; i++) if (!fx[i]) { dza[i] = -z[i] - z[i] * dxa[i] / s[i]; dya[i] = -y[i] + y[i] * dxa[i] / w[i]; }
+      const aa = stepLen(dxa, dza, dya);
+      let mua = 0; for (let i = 0; i < n; i++) if (!fx[i]) mua += (s[i] + aa * dxa[i]) * (z[i] + aa * dza[i]) + (w[i] - aa * dxa[i]) * (y[i] + aa * dya[i]);
+      mua /= 2 * nf;
+      const sm = mu * Math.pow(Math.max(0, mua) / mu, 3);
+      // Korrektor (Zentrierung σμ + Term zweiter Ordnung)
+      const dx = new Float64Array(n), c1 = new Float64Array(n), c2 = new Float64Array(n);
+      for (let i = 0; i < n; i++) {
+        if (fx[i]) continue;
+        c1[i] = sm - s[i] * z[i] - dxa[i] * dza[i]; c2[i] = sm - w[i] * y[i] + dxa[i] * dya[i];
+        dx[i] = -rd[i] + c1[i] / s[i] - c2[i] / w[i];
+      }
+      bandSubst(A, dx, BW);
+      const dz = new Float64Array(n), dy = new Float64Array(n);
+      for (let i = 0; i < n; i++) if (!fx[i]) { dz[i] = (c1[i] - z[i] * dx[i]) / s[i]; dy[i] = (c2[i] + y[i] * dx[i]) / w[i]; }
+      const a = Math.min(1, 0.995 * stepLen(dx, dz, dy));
+      for (let i = 0; i < n; i++) if (!fx[i]) { x[i] += a * dx[i]; z[i] += a * dz[i]; y[i] += a * dy[i]; }
+    }
+    return x.some(v => !isFinite(v)) ? new Float64Array(n) : x;
+  }
+  // Polylinie gleichmäßig nach Bogenlänge auf N Punkte (Enden bleiben).
+  function resampleArc(pts, N) {
+    const arc = [0]; for (let i = 1; i < pts.length; i++) arc.push(arc[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+    const L = arc[arc.length - 1] || 1, out = []; let m = 1;
+    for (let q = 0; q < N; q++) {
+      const sA = L * q / (N - 1); while (m < arc.length - 1 && arc[m] < sA) m++;
+      const u = clamp((sA - arc[m - 1]) / ((arc[m] - arc[m - 1]) || 1), 0, 1);
+      out.push([pts[m - 1][0] + (pts[m][0] - pts[m - 1][0]) * u, pts[m - 1][1] + (pts[m][1] - pts[m - 1][1]) * u]);
+    }
+    return out;
+  }
+  // Querschnitt [[y, z ≥ 0], …] (mm, oben -> unten) glätten: neu verteilt, Verschiebung längs der Normalen, gespiegelte
+  // Hilfspunkte an der Symmetrieebene. Die Enden (Ober-/Unterkante auf der Mittelebene) wandern nur senkrecht mit — fest
+  // gehalten blieb an einem Grat (Rumpfrücken der Libelle) die Spitze stehen, während die Nachbarn abgerundet wurden: eine
+  // Hohlkehle daneben, die Röhre fiel oben bis 0,9 mm ein (2026-12-09). normPts streckt danach auf die Umrisse.
+  // Halbschnitt (oben -> unten, z ≥ 0, mm): welche Punkte liegen höchstens tol unter der konvexen Hülle des ganzen
+  // (gespiegelten) Querschnitts? Dort ist eine Einbuchtung Netzfehler (Facetten, Dellen) — der Spant bleibt konvex.
+  // Tiefere Einbuchtungen (Flächenanschluss, Haubenkante) sind Form und bleiben frei.
+  function convexFlags(P, tol) {
+    const Q = P.concat(P.map(p => [p[0], -p[1]])), ix = Q.map((_, i) => i).sort((a, b) => Q[a][0] - Q[b][0] || Q[a][1] - Q[b][1]);
+    const cr = (o, a, b) => (Q[a][0] - Q[o][0]) * (Q[b][1] - Q[o][1]) - (Q[a][1] - Q[o][1]) * (Q[b][0] - Q[o][0]);
+    const half = list => { const h = []; for (const i of list) { while (h.length >= 2 && cr(h[h.length - 2], h[h.length - 1], i) <= 0) h.pop(); h.push(i); } return h; };
+    const lw = half(ix), up = half(ix.slice().reverse()), H = lw.slice(0, -1).concat(up.slice(0, -1)).map(i => Q[i]);
+    return P.map(p => {
+      let d = Infinity;
+      for (let k = 0; k < H.length; k++) {
+        const a = H[k], b = H[(k + 1) % H.length], ux = b[0] - a[0], uy = b[1] - a[1], L2 = ux * ux + uy * uy || 1e-12;
+        const t = clamp(((p[0] - a[0]) * ux + (p[1] - a[1]) * uy) / L2, 0, 1); d = Math.min(d, Math.hypot(a[0] + ux * t - p[0], a[1] + uy * t - p[1]));
+      }
+      return d <= tol;
+    });
+  }
+  function smoothContour(pts, tol) {
+    if (!(tol > 0) || pts.length < 8) return pts;
+    const N = clamp(pts.length, 60, 200), P = resampleArc(pts, N);
+    const dir = P.map((q, i) => { if (i === 0 || i === N - 1) return [1, 0]; const a = P[Math.max(0, i - 2)], b = P[Math.min(N - 1, i + 2)], dy = b[0] - a[0], dz = b[1] - a[1], L = Math.hypot(dy, dz) || 1; return [-dz / L, dy / L]; });
+    const fix = P.map(() => false);
+    // Grat an der Spiegelebene (oben/unten): Schlauch in den ersten 4 mm bis auf 15 % enger. Sonst rundete das Glätten eine
+    // scharfe Kante (Libelle hinter der Haube, ~46° Knick) mit ~4 mm Radius ab und senkte sie; auf die Oberkante zurück-
+    // gestreckt wurden die Flanken 0,5 mm zu voll, der Kielgrat halb so scharf wie im Netz (2026-12-09).
+    const arc = [0]; for (let i = 1; i < N; i++) arc.push(arc[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
+    const tf = arc.map(a => clamp(Math.min(a, arc[N - 1] - a) / 4, 0.15, 1));
+    const S = tubeSmooth(P, dir, tol, fix, true, true, 15 * tol, convexFlags(P, tol), tf).map(q => [q[0], Math.max(0, q[1])]);
+    return S.every(q => isFinite(q[0]) && isFinite(q[1])) ? S : pts;
+  }
+  // Umriss-Messwerte D[i][key] (Seiten-/Draufsicht) glätten: Abschnitte zwischen den Enden und Knicken (outKinks — Absätze
+  // bleiben scharf), Verschiebung nur in der Höhe v, direkt an den Messstationen (die Menger-Krümmung verträgt ungleiche
+  // Abstände; Neuverteilen nach Bogenlänge schnitt Ecken ab — 2,1 mm statt 0,3 mm am Heckende der Libelle).
+  function smoothOutData(D, key, tol) {
+    if (!(tol > 0)) return;
+    const n = D.length, fixI = new Set([0, n - 1]);
+    for (const j of outKinks(D, key).keys()) for (let q = -2; q <= 2; q++) fixI.add(j + q);
+    const cuts = [...fixI].filter(i => i >= 0 && i < n).sort((a, b) => a - b), out = D.map(d => d[key]);
+    for (let r = 0; r + 1 < cuts.length; r++) {
+      const a = cuts[r], b = cuts[r + 1]; if (b - a < 6) continue;
+      const pts = []; for (let i = a; i <= b; i++) pts.push([D[i].x, D[i][key]]);
+      const N = pts.length, S2 = tubeSmooth(pts, pts.map(() => [0, 1]), tol, pts.map((q, i) => i === 0 || i === N - 1), false, false, 80 * tol);   // lc wie fairOutLine
+      for (let i = a + 1; i < b; i++) out[i] = S2[i - a][1];
+    }
+    for (let i = 0; i < n; i++) D[i][key] = key === 'w' ? Math.max(0, out[i]) : out[i];
+  }
+  // Umriss nach dem Einpassen ausgleichen (Glätten bei der Übernahme): die Höhen der glatten Punkte (c 0, nicht die Enden)
+  // so verschieben, dass ∫(v''')² dx (Krümmungsänderung) am kleinsten wird, die Kurve aber an jeder Messstation höchstens
+  // tol von ref[d][key] abweicht. Ecken, Nase (feste Griffe), Geraden und Enden bleiben. So verschwinden die Wellen, die das
+  // Interpolieren durch einzelne Messpunkte erzeugt (Libelle oben 16 Wendepunkte bei 4 in den geglätteten Messwerten);
+  // Wendepunkte, die die Form verlangt, bleiben. Der C2-Spline ist linear in den Höhen -> Abhängigkeiten per Einheitsschritt.
+  // Dazu β·Σ Δx·(S − ref)² mit β = (2π/lc)⁶, lc = 80·tol: nur Wellen kürzer als lc werden ausgeglichen. Ohne diesen Anteil
+  // schöpfte der Ausgleich das Band systematisch aus — Oberkante der Libellen-Röhre in langen Wellen ±0,6 mm um das Netz,
+  // die Röhre fiel oben ein (2026-12-09).
+  function fairOutLine(P, ref, key, tol) {
+    const F = []; P.forEach((p, j) => { if (j > 0 && j < P.length - 1 && !p.c && !p.l && !(j > 0 && P[j - 1].l)) F.push(j); });
+    const nF = F.length; if (nF < 2 || !(tol > 0)) return P;
+    const X = ref.map(d => d.x), cp = () => P.map(p => Object.assign({}, p));
+    const ev = Q => { const sg = outSegs(Q, 'c2'); return { S: X.map(x => lineAt(sg, x)), J: sg.map(s => { const h = Math.max(1e-6, s.x1 - s.x0); return { h, j: 6 * (s.P[3][1] - 3 * s.P[2][1] + 3 * s.P[1][1] - s.P[0][1]) / (h * h * h) }; }) }; };
+    const b0 = ev(P), m = X.length, ns = b0.J.length;
+    const Acol = [], Gcol = [];
+    for (const j of F) { const Q = cp(); Q[j].v += 1; const b1 = ev(Q); Acol.push(b1.S.map((v, d) => v - b0.S[d])); Gcol.push(b1.J.map((s, k) => s.j - b0.J[k].j)); }
+    let E0 = 0; for (const s of b0.J) E0 += s.h * s.j * s.j;
+    if (!(E0 > 1e-300)) return P;
+    // Energie Σ h·(j0 + g·x)² -> ½xᵀHx − rᵀx, auf E0 bezogen
+    const H = Array.from({ length: nF }, () => new Float64Array(nF)), r = new Float64Array(nF);
+    for (let k = 0; k < ns; k++) {
+      const w = 2 * b0.J[k].h / E0, j0 = b0.J[k].j;
+      for (let a = 0; a < nF; a++) { const ga = Gcol[a][k]; if (!ga) continue; r[a] -= w * j0 * ga; for (let b = 0; b < nF; b++) H[a][b] += w * ga * Gcol[b][k]; }
+    }
+    // Schlauch je Station (nur Stationen, die von den beweglichen Punkten abhängen); schon außerhalb: nicht weiter hinaus
+    const A = [], lo = [], hi = [], beta = Math.pow(2 * Math.PI / (80 * tol), 6);
+    for (let d = 0; d < m; d++) {
+      const row = Float64Array.from(Acol, c => c[d]); if (!row.some(v => Math.abs(v) > 1e-9)) continue;
+      const e0 = b0.S[d] - ref[d][key];
+      const w = 2 * beta * 0.5 * (X[Math.min(m - 1, d + 1)] - X[Math.max(0, d - 1)]) / E0;   // Nähe zu den Messwerten
+      for (let a = 0; a < nF; a++) { const ra = row[a]; if (!ra) continue; r[a] -= w * e0 * ra; for (let b = 0; b < nF; b++) H[a][b] += w * ra * row[b]; }
+      A.push(row); lo.push(Math.min(-tol - e0, -1e-4)); hi.push(Math.max(tol - e0, 1e-4));
+    }
+    const x = denseQP(H, r, A, lo, hi);
+    const out = cp(); F.forEach((j, f) => { out[j].v = Math.round((P[j].v + x[f]) * 1e4) / 1e4; });
+    return out;
+  }
+  // min ½xᵀHx − rᵀx mit lo < A·x < hi (lo < 0 < hi); H (n×n) und A (m×n) dicht, n klein. Primal-duales Innere-Punkte-
+  // Verfahren (Mehrotra) wie boxQP; Normalgleichung H + Aᵀ·diag·A per Cholesky. H, r so skaliert, dass der Optimalwert
+  // in [−1, 0] liegt.
+  function denseQP(H, r, A, lo, hi) {
+    const n = r.length, m = A.length, x = new Float64Array(n); if (!n || !m) return x;
+    const z = new Float64Array(m).fill(1), y = new Float64Array(m).fill(1), s1 = new Float64Array(m), s2 = new Float64Array(m);
+    const K = Array.from({ length: n }, () => new Float64Array(n));
+    let rn = 0; for (let i = 0; i < n; i++) rn = Math.max(rn, Math.abs(r[i]));
+    const mulA = v => { const o = new Float64Array(m); for (let d = 0; d < m; d++) { let s = 0; const a = A[d]; for (let i = 0; i < n; i++) s += a[i] * v[i]; o[d] = s; } return o; };
+    const mulAT = w => { const o = new Float64Array(n); for (let d = 0; d < m; d++) { const a = A[d], wd = w[d]; if (wd) for (let i = 0; i < n; i++) o[i] += a[i] * wd; } return o; };
+    const solve = b => {
+      const v = Float64Array.from(b);
+      for (let i = 0; i < n; i++) { let s = v[i]; for (let k = 0; k < i; k++) s -= K[i][k] * v[k]; v[i] = s / K[i][i]; }
+      for (let i = n - 1; i >= 0; i--) { let s = v[i]; for (let k = i + 1; k < n; k++) s -= K[k][i] * v[k]; v[i] = s / K[i][i]; }
+      return v;
+    };
+    const stepLen = (ds, dz, dy) => {
+      let a = 1;
+      for (let d = 0; d < m; d++) {
+        if (ds[d] < 0) a = Math.min(a, -s1[d] / ds[d]); else if (ds[d] > 0) a = Math.min(a, s2[d] / ds[d]);
+        if (dz[d] < 0) a = Math.min(a, -z[d] / dz[d]);
+        if (dy[d] < 0) a = Math.min(a, -y[d] / dy[d]);
+      }
+      return a;
+    };
+    for (let it = 0; it < 80; it++) {
+      const Ax = mulA(x); let mu = 0;
+      for (let d = 0; d < m; d++) { s1[d] = Ax[d] - lo[d]; s2[d] = hi[d] - Ax[d]; mu += s1[d] * z[d] + s2[d] * y[d]; }
+      mu /= 2 * m;
+      const ATzy = mulAT(z.map((v, d) => v - y[d])), rd = new Float64Array(n); let rmax = 0;
+      for (let i = 0; i < n; i++) { let v = -r[i] - ATzy[i]; for (let k = 0; k < n; k++) v += H[i][k] * x[k]; rd[i] = v; rmax = Math.max(rmax, Math.abs(v)); }
+      if (mu < 1e-13 && rmax < 1e-10 * (1 + rn)) break;
+      for (let i = 0; i < n; i++) for (let k = 0; k <= i; k++) K[i][k] = H[i][k];
+      for (let d = 0; d < m; d++) { const w = z[d] / s1[d] + y[d] / s2[d], a = A[d]; for (let i = 0; i < n; i++) { const ai = a[i] * w; if (ai) for (let k = 0; k <= i; k++) K[i][k] += ai * a[k]; } }
+      for (let j = 0; j < n; j++) {   // Cholesky (unteres Dreieck, an Ort und Stelle)
+        let s = K[j][j] * (1 + 1e-12) + 1e-300; for (let k = 0; k < j; k++) s -= K[j][k] * K[j][k];
+        s = Math.sqrt(Math.max(s, 1e-300)); K[j][j] = s;
+        for (let i = j + 1; i < n; i++) { let t = K[i][j]; for (let k = 0; k < j; k++) t -= K[i][k] * K[j][k]; K[i][j] = t / s; }
+      }
+      // Prädiktor
+      const ATyz = mulAT(y.map((q, d) => q - z[d])), dxa = solve(rd.map((v, i) => -v + ATyz[i]));
+      const ds1a = mulA(dxa), dza = new Float64Array(m), dya = new Float64Array(m);
+      for (let d = 0; d < m; d++) { dza[d] = -z[d] - z[d] * ds1a[d] / s1[d]; dya[d] = -y[d] + y[d] * ds1a[d] / s2[d]; }
+      const aa = stepLen(ds1a, dza, dya);
+      let mua = 0; for (let d = 0; d < m; d++) mua += (s1[d] + aa * ds1a[d]) * (z[d] + aa * dza[d]) + (s2[d] - aa * ds1a[d]) * (y[d] + aa * dya[d]);
+      mua /= 2 * m;
+      const sm = mu * Math.pow(Math.max(0, mua) / mu, 3);
+      // Korrektor
+      const c1 = new Float64Array(m), c2 = new Float64Array(m), w = new Float64Array(m);
+      for (let d = 0; d < m; d++) { c1[d] = sm - s1[d] * z[d] - ds1a[d] * dza[d]; c2[d] = sm - s2[d] * y[d] + ds1a[d] * dya[d]; w[d] = c1[d] / s1[d] - c2[d] / s2[d]; }
+      const ATw = mulAT(w), dx = solve(rd.map((v, i) => -v + ATw[i])), ds = mulA(dx), dz = new Float64Array(m), dy = new Float64Array(m);
+      for (let d = 0; d < m; d++) { dz[d] = (c1[d] - z[d] * ds[d]) / s1[d]; dy[d] = (c2[d] + y[d] * ds[d]) / s2[d]; }
+      const al = Math.min(1, 0.995 * stepLen(ds, dz, dy));
+      for (let i = 0; i < n; i++) x[i] += al * dx[i];
+      for (let d = 0; d < m; d++) { z[d] += al * dz[d]; y[d] += al * dy[d]; }
+    }
+    return x.some(v => !isFinite(v)) ? new Float64Array(n) : x;
   }
   // Nase rund (senkrechte Tangente) für eine Linie, wie roundNoseOut.
   function roundNoseLine(P) {
@@ -1351,16 +1917,18 @@
   // soup: Dreiecke (x,y,z je Ecke). opt: len/up 'auto'|'x'|'y'|'z', upSign 'auto'|1|-1, nose 'auto'|'min'|'max', nFr, tol (mm),
   // nodes (max. Knoten je Spant), fin (Leitwerk abtrennen), type 'free'|'egg'. Ergebnis: Bericht; Umrisse/Spanten sind ersetzt.
   function fromMesh(soup, opt) {
-    opt = Object.assign({ len: 'auto', up: 'auto', upSign: 'auto', nose: 'auto', nFr: 14, frTol: 1.5, tol: 0.5, nodes: 10, fin: true, wing: true, canopy: false, type: 'free', outMax: 60 }, opt || {});
-    const F = meshFrame(soup, opt), { L, U, S, us, zc, noseMin, mn, mx, ext } = F;
-    state.cfg.rproMeshFrame = { L, U, S, us, zc, noseMin, l0: mn[L], l1: mx[L] };   // Schnitte aus der 3D-Bearbeitung nutzen genau diese Lage (frameOf)
+    opt = Object.assign({ len: 'auto', up: 'auto', upSign: 'auto', nose: 'auto', nFr: 14, frTol: 1.5, tol: 0.5, nodes: 10, fin: true, wing: true, canopy: false, type: 'free', outMax: 60, smFr: 0, smOut: 0 }, opt || {});
+    // opt.station(x) statt eines Netzes: Querschnitte schon in Rumpf-Koordinaten (Feinform: exakte Netzschnitte), Länge opt.lenX
+    const SM = typeof opt.station === 'function';
+    const F = SM ? { L: 0, U: 1, S: 2, us: 1, zc: 0, noseMin: true, mn: [0, 0, 0], mx: [+opt.lenX, 0, 0], ext: [+opt.lenX, 0, 0], toLocal: s => s } : meshFrame(soup, opt), { L, U, S, us, zc, noseMin, mn, mx, ext } = F;
+    if (!SM) state.cfg.rproMeshFrame = { L, U, S, us, zc, noseMin, l0: mn[L], l1: mx[L] };   // Schnitte aus der 3D-Bearbeitung nutzen genau diese Lage (frameOf)
     // im Reiter Rumpf-Koordinaten: X ab Nase, Y hoch, Z seitlich (0 = Symmetrieebene); Haubenform je Formkörper ein Feld
-    const W = F.toLocal(soup);
-    const mList = opt.mold ? (Array.isArray(opt.mold) ? opt.mold : [opt.mold]).filter(q => q && q.length >= 9) : [];
+    const W = SM ? null : F.toLocal(soup);
+    const mList = opt.mold && !SM ? (Array.isArray(opt.mold) ? opt.mold : [opt.mold]).filter(q => q && q.length >= 9) : [];
     const WM = mList.length ? mList.map(F.toLocal) : null;
     const mSlice = x => WM ? WM.map(w => sliceSoup(w, 0, x)) : null;
     const glass = Math.max(0, +opt.glass || 0);
-    const Lx = ext[L], st = x => meshStation(sliceSoup(W, 0, x), { fin: opt.fin, canopy: opt.canopy, wing: opt.wing, mold: mSlice(x), glass });
+    const Lx = ext[L], st = SM ? (x => opt.station(x)) : (x => meshStation(sliceSoup(W, 0, x), { fin: opt.fin, canopy: opt.canopy, wing: opt.wing, mold: mSlice(x), glass }));
     // Messstationen (an Nase/Heck dichter)
     const NS = 360, D = [];
     let finN = 0, wingN = 0, tailCut = null;
@@ -1373,6 +1941,13 @@
       if (r.fin) finN++;
       if (r.wingCut) wingN++;
       D.push({ x, top: r.top, top0: r.top0, bot: r.bot, w: r.w, yw: r.yw, ym: ywMid(r.pts), fin: r.fin, can: r.can, mold: r.moldUsed });
+    }
+    // Nasenspitze vor der ersten Station (0,2 % der Länge) eigens messen, nur für Nasenpunkt und erstes Umrissstück (unten).
+    // In die Messwerte D aufgenommen verschoben sie über den Ausgleich die Umrisse im ganzen Rumpf.
+    const noseS = [];
+    if (D.length && D[0].x > 0.4) for (const f of [0.03, 0.06, 0.1, 0.17, 0.25, 0.35, 0.5, 0.7]) {
+      const x = f * D[0].x, r = st(x);
+      if (r && !r.onlyFin && isFinite(r.top) && isFinite(r.bot) && r.top > r.bot && isFinite(r.w)) noseS.push({ x, top: r.top, bot: r.bot, w: r.w });
     }
     // Kabinenhaube nicht berücksichtigen: Bereiche mit Haubenabsatz (Lücken bis 4 Schnitte geschlossen, Einzeltreffer
     // verworfen) -> Oberkante dort kubisch (Hermite, Steigungen von außen) zwischen den Nachbarn überbrücken.
@@ -1417,13 +1992,18 @@
       }
     }
     // Nasenpunkt: Mitte des ersten Schnitts, Breite 0
-    const n0 = D[0], yN = (n0.top + n0.bot) / 2;
+    const n0 = noseS[0] || D[0], yN = (n0.top + n0.bot) / 2;   // Spitze: Mitte des vordersten Schnitts
     if (n0.x > 0.01) D.unshift({ x: 0, top: yN, bot: yN, w: 0, yw: yN });
     const x1 = D[D.length - 1].x;
     // halbe Breite: gleitender Median über 5 Schnitte gegen Einzelsprünge (Anfang/Ende entfernter Anbauten), Kanten bleiben
     if (opt.wing) { const w0 = D.map(d => d.w); for (let k = 2; k < D.length - 2; k++) D[k].w = w0.slice(k - 2, k + 3).sort((p, q) => p - q)[2]; }
     // Haube aus der Form: Oberkante ebenso (Teilungsfuge der Formhälften kann einzelne Schnitte stören)
     if (WM) { const t0 = D.map(d => d.top); for (let k = 2; k < D.length - 2; k++) if (D[k].mold) D[k].top = t0.slice(k - 2, k + 3).sort((p, q) => p - q)[2]; }
+    // Glätten (smOut/smFr = zulässige Abweichung in mm, 0 = aus): Netzfehler kleiner als sie werden nicht übernommen —
+    // Umriss-Messwerte hier, Querschnitte in normPts; Spanten krümmungsstetig eingepasst (fitFixed g2), Umrisse ausgeglichen
+    const smFr = Math.max(0, +opt.smFr || 0), smOut = Math.max(0, +opt.smOut || 0);
+    const rawD = smOut > 0 ? D.map(d => ({ x: d.x, top: d.top, bot: d.bot, w: d.w })) : null;
+    if (smOut > 0) for (const key of LINES) smoothOutData(D, key, smOut);
     const tol = Math.max(0.02, +opt.tol || 0.3), outMax = Math.max(4, Math.round(+opt.outMax || 40));
     const out = { spl: 'c2' }, errs = {};
     for (const key of LINES) {
@@ -1431,6 +2011,32 @@
       const r = (b.err <= tol && (a.err > tol || b.P.length < a.P.length)) || (a.err > tol && b.err < a.err) ? b : a;
       out[key] = r.P; errs[key] = r.err;
     }
+    if (smOut > 0) for (const key of LINES) out[key] = fairOutLine(out[key], D, key, tol);   // Wellen der Interpolation weg
+    // Erstes Umrissstück an die Nasenspitze: senkrechte Tangente (Griff gesucht), dazu wahlweise ein Punkt nahe der gemessenen
+    // Spitze (~¼ … ½ bis zur ersten Station). Gewählt wird, was die Messungen vor der ersten Station UND die Stationen bis 5 %
+    // der Länge zusammen am besten trifft; die Stationen dürfen höchstens 0,1 mm schlechter werden (der C2-Spline gibt Griff
+    // und Zusatzpunkt weiter: nur auf die Spitze optimiert lag die Breite bei x 20 0,4 mm daneben). Libelle: Unterkante 1 mm
+    // hinter der Spitze war 2,4 mm zu hoch, der Nasenpunkt (Mitte des ersten Schnitts) 1 mm über der Spitze (2026-12-10).
+    if (noseS.length) for (const key of ['top', 'bot', 'w']) {
+      const P = out[key]; if (!P || P.length < 3 || P[0].x > 1e-6) continue;
+      const sN = noseS.map(d => [d.x, d[key]]), sS = D.filter(d => d.x > 0 && d.x <= 0.05 * x1).map(d => [d.x, d[key]]);
+      const errOf = (Q, smp) => { const sg = outSegs(Q, 'c2'); let e = 0; for (const [x, v] of smp) e = Math.max(e, Math.abs(lineAt(sg, x) - v)); return e; };
+      const eS0 = errOf(P, sS); let best = P, sb = Math.max(errOf(P, sN), eS0) - 0.02;   // Zusatzpunkt nur, wenn spürbar besser
+      const xes = [null].concat(noseS.filter(d => d.x >= 0.2 * D[1].x && d.x <= 0.55 * D[1].x && P[1].x > d.x * 1.5));
+      for (const xe of xes) for (let dvE = xe ? -0.6 : 0; dvE <= (xe ? 0.6 + 1e-9 : 0); dvE += 0.15) {
+        const B = xe ? [P[0], { x: r2(xe.x), v: r2(xe[key] + dvE), c: 0 }].concat(P.slice(1)) : P, dv = B[1].v - B[0].v;
+        if (!(Math.abs(dv) > 1e-6)) continue;
+        for (let k = 1; k <= 30; k++) {
+          const Q = B.map(p => Object.assign({}, p)); Q[0] = Object.assign(Q[0], { c: 1, i: [0, 0], o: [0, r2(dv * k / 20)] });
+          const eS = errOf(Q, sS); if (eS > eS0 + 0.1) continue;
+          const sc = Math.max(eS, errOf(Q, sN)); if (sc < sb - 1e-4) { sb = sc; best = Q; }
+        }
+      }
+      out[key] = best;
+    }
+    // Abweichung der fertigen Umrisse von den ungeglätteten Messwerten (Bericht)
+    const outDev = {};
+    if (rawD) for (const key of LINES) { const sg = outSegs(out[key], 'c2'); let e = 0; for (const d of rawD) e = Math.max(e, Math.abs(lineAt(sg, d.x) - d[key])); outDev[key] = r2(e); }
     // Dickenlinie: Mitte des Bands größter Breite (bei fast senkrechten Flanken wandert der einzelne Größtwert), dann
     // über die Länge geglättet (Median, dann Gauß ±2 % der Länge) — daraus liegt die breiteste Stelle jedes Spants fest.
     const segs = { top: outSegs(out.top, 'c2'), bot: outSegs(out.bot, 'c2'), w: outSegs(out.w, 'c2') };
@@ -1466,50 +2072,86 @@
       stCache.set(key, r); return r;
     };
     // normierte Kontur eines Schnitts (Kasten = Umrisse bei x)
+    const smC = new Map();
     const normPts = (x, r) => {
       const Tp = lineAt(segs.top, x), Bt = lineAt(segs.bot, x), Wd = Math.max(1e-3, lineAt(segs.w, x)), h = Math.max(1e-3, Tp - Bt);
       if (finRef != null && x > finZone[0] && x <= finZone[1]) {   // Leitwerksbereich: Querschnitt vor dem Leitwerk übernehmen
         const q = normPts(finRef, stAt(finRef));
-        return { P: q.P.map(p => p.slice()), yN: clamp((ywS(x) - Bt) / h, 0.03, 0.97), scale: Math.max(h, Wd) };
+        return { P: q.P.map(p => p.slice()), yN: clamp((ywS(x) - Bt) / h, 0.03, 0.97), scale: Math.max(h, Wd), asp: [h, Wd] };
       }
       let pts = r.pts;
       if (r.can && canZones.some(Z => x > Z[0] && x < Z[1])) pts = canopyCap(r.can, Tp).concat(pts.filter(p => p[0] < r.can.y - 1e-6));   // Kuppe statt Haube
-      let P = pts.map(p => [(p[0] - Bt) / h, Math.max(0, p[1] / Wd)]);
+      if (smFr > 0) { const k = r2(x); if (!smC.has(k)) smC.set(k, smoothContour(pts, smFr)); pts = smC.get(k); }   // Netzfehler < smFr weg
+      // Querschnitt gleichmäßig auf die Umrisse strecken: eigene Ober-/Unterkante an der Mittelebene -> 1/0, eigene größte
+      // Breite -> 1. Die Umrisse weichen bis ~0,6 mm vom Netz ab; nur den Endpunkt auf die Kante zu setzen machte daraus
+      // eine Delle/Beule an der Mittelebene (Kerbe im gespiegelten Spant, 2026-12-09). Unplausible Enden: wie bisher.
+      let zm = 0; for (const p of pts) zm = Math.max(zm, p[1]);
+      const ok = (a, b, rel) => Math.abs(a - b) <= rel;
+      const yb = ok(pts[pts.length - 1][0], Bt, 0.05 * h) ? pts[pts.length - 1][0] : Bt, yt = !inZx(x) && ok(pts[0][0], Tp, 0.05 * h) ? pts[0][0] : Tp;
+      const hy = Math.max(1e-3, yt - yb), wz = ok(zm, Wd, 0.05 * Wd) ? Math.max(1e-3, zm) : Wd;
+      let P = pts.map(p => [(p[0] - yb) / hy, Math.max(0, p[1] / wz)]);
       if (inZx(x)) { P = P.filter(p => p[0] < 1); P.unshift([1, 0]); }   // Leitwerksnase/Haube oben abschneiden
       P[0][0] = 1; P[P.length - 1][0] = 0;   // Enden genau auf Ober-/Unterkante
-      return { P, yN: clamp((ywS(x) - Bt) / h, 0.03, 0.97), scale: Math.max(h, Wd) };
+      return { P, yN: clamp((ywS(x) - yb) / hy, 0.03, 0.97), scale: Math.max(h, Wd), asp: [h, Wd] };
     };
     // Gleicher Knotenaufbau für alle Spanten (oben, nu Knoten, breiteste Stelle, nl Knoten, unten): so überblendet Rumpf
-    // Knoten für Knoten und die Dickenlinie bleibt glatt. nu/nl wachsen, bis Probeschnitte passen.
+    // Knoten für Knoten und die Dickenlinie bleibt glatt. nu/nl wachsen, bis Probeschnitte passen. Mit opt.parTo (parametrisch
+    // bis X) nur Probeschnitte davor: dahinter folgt die Feinform dem Netz ohnehin genau — vorher trieben Leitwerk und
+    // Rohr am Heck jeden Spant auf die Höchstzahl Knoten (unruhiger Krümmungsverlauf auch vorne; 2026-12-09).
     const maxN = Math.max(3, Math.round(+opt.nodes || 10)), nTol = 0.004;
+    // Mit Glättung: Knotenlagen je Querschnitt (krümmungsgewichtet, curvFrac) — der Grat ist im Rumpfboot ein kleinerer Teil
+    // des Umfangs als an der Röhre; eine gemeinsame Lage passte nirgends richtig. Die Anteile ändern sich längs des Rumpfs
+    // stetig (Knoten 1 = Ende des Grats), Rumpf überblendet weiter Knoten für Knoten.
+    const frOwn = (q, a, b) => ({ u: curvFrac(q.P, q.yN, q.asp, a, true), l: curvFrac(q.P, q.yN, q.asp, b, false) });
     let nu = 1, nl = 1, FR = null;
     if (opt.type !== 'egg') {
       const probe = [];
-      for (let k = 0; k < 24; k++) { const x = x1 * (0.03 + 0.94 * k / 23); if (inZx(x)) continue; const r = stAt(x); if (r) probe.push(normPts(x, r)); }
-      let fits = [];
-      for (;;) {
-        let eu = 0, el = 0; fits = [];
-        for (const q of probe) { const f = fitFixed(q.P, q.yN, nu, nl); fits.push(f); eu = Math.max(eu, f.eu); el = Math.max(el, f.el); }
-        if ((eu <= nTol && el <= nTol) || nu + nl + 3 >= maxN) break;
-        if (eu >= el) nu++; else nl++;
+      const xP = +opt.parTo > 0 ? Math.min(x1, +opt.parTo + Math.max(0, +opt.parR || 0)) : x1;
+      for (let k = 0; k < 24; k++) { const x = xP * (0.03 + 0.94 * k / 23); if (inZx(x)) continue; const r = stAt(x); if (r) probe.push(normPts(x, r)); }
+      // Ein Knoten mehr bleibt nur, wenn er den Überschuss über nTol (Summe über alle Probeschnitte) um ≥ 20 % senkt —
+      // sonst liegt der Rest nicht an der Knotenzahl (z. B. Querschnitt breiter als der Draufsicht-Umriss, z > 1) und
+      // weitere Knoten machen den Spant nur unruhiger. Vorher: so lange, bis jeder Schnitt passt → stets Höchstzahl (2026-12-09).
+      // Mit Glättung liegen die Knoten krümmungsgewichtet (curvFrac, Median der Probeschnitte) statt gierig an der
+      // größten Abweichung — die lag oft auf Netzfehlern, z. B. 1–3 mm vor der Mittelebene am Kiel (Kerbe im Spant).
+      const medF = a => { const b = a.filter(v => isFinite(v)).sort((p, q) => p - q); return b[b.length >> 1]; }, frC = new Map();
+      const frOf = (a, b) => {
+        const key = a + '/' + b; if (frC.has(key)) return frC.get(key);
+        const fu = probe.map(q => curvFrac(q.P, q.yN, q.asp, a, true)), fl = probe.map(q => curvFrac(q.P, q.yN, q.asp, b, false));
+        const r = { u: Array.from({ length: a }, (_, k) => medF(fu.map(f => f[k]))).sort((p, q) => p - q), l: Array.from({ length: b }, (_, k) => medF(fl.map(f => f[k]))).sort((p, q) => p - q) };
+        frC.set(key, r); return r;
+      };
+      const evalN = (a, b) => { const r = { fs: [], eu: 0, el: 0, xu: 0, xl: 0 }; for (const q of probe) { const f = fitFixed(q.P, q.yN, a, b, smFr > 0 ? frOwn(q, a, b) : null); r.fs.push(f); r.eu = Math.max(r.eu, f.eu); r.el = Math.max(r.el, f.el); r.xu += Math.max(0, f.eu - nTol); r.xl += Math.max(0, f.el - nTol); } return r; };
+      let cur = evalN(nu, nl), fits = cur.fs, doneU = cur.eu <= nTol, doneL = cur.el <= nTol;
+      while (!(doneU && doneL) && nu + nl + 3 < maxN) {
+        const up = !doneU && (doneL || cur.xu >= cur.xl), nx = evalN(nu + (up ? 1 : 0), nl + (up ? 0 : 1));
+        if (up ? nx.xu < 0.8 * cur.xu : nx.xl < 0.8 * cur.xl) { if (up) nu++; else nl++; cur = nx; fits = nx.fs; doneU = doneU || cur.eu <= nTol; doneL = doneL || cur.el <= nTol; }
+        else if (up) doneU = true; else doneL = true;
       }
       // Knotenlage je Platz = Median der eingepassten Lagen aller Probeschnitte
       const med = a => { const b = a.slice().sort((p, q) => p - q); return b[b.length >> 1]; };
       FR = { u: [], l: [] };
-      for (let k = 0; k < nu; k++) FR.u.push(med(fits.map(f => f.frac.u[k]).filter(v => isFinite(v))));
-      for (let k = 0; k < nl; k++) FR.l.push(med(fits.map(f => f.frac.l[k]).filter(v => isFinite(v))));
+      if (smFr > 0) FR = frOf(nu, nl);
+      else {
+        for (let k = 0; k < nu; k++) FR.u.push(med(fits.map(f => f.frac.u[k]).filter(v => isFinite(v))));
+        for (let k = 0; k < nl; k++) FR.l.push(med(fits.map(f => f.frac.l[k]).filter(v => isFinite(v))));
+      }
       FR.u.sort((p, q) => p - q); FR.l.sort((p, q) => p - q);
     }
     const mkFormer = x => {
       const r = stAt(x); if (!r) return null;
       if (opt.type === 'egg') return { f: normFr({ x: r1(x), type: 'egg', p: { yw: r2(ywS(x)) }, ctl: { yw: true } }), err: 0 };
-      const q = normPts(x, r), f = fitFixed(q.P, q.yN, nu, nl, FR);
-      const nodes = f.nodes.map(n => ({ y: n.y, z: n.z, i: n.i.map(v => Math.round(v * 1e5) / 1e5), o: n.o.map(v => Math.round(v * 1e5) / 1e5) }));
+      const q = normPts(x, r), fin = nd => nd.every(n => [n.y, n.z, n.i[0], n.i[1], n.o[0], n.o[1]].every(isFinite));
+      let f = fitFixed(q.P, q.yN, nu, nl, smFr > 0 ? frOwn(q, nu, nl) : FR, false, smFr > 0 ? { asp: q.asp, tol: smFr } : false);   // geglättet: krümmungsstetig eingepasst
+      if (!fin(f.nodes)) f = fitFixed(q.P, q.yN, nu, nl, FR);   // Sicherung: ohne G2
+      // Griffe auf 1e-7 (Anteil der Box): mit 1e-5 knickten kurze Segmente am Grat sichtbar — Libelle x 1324, Segment 0,4 mm,
+      // gerundete Griffe nicht mehr in einer Flucht: 0,35° Knick, im Spant eine hohle Stelle (2026-12-10).
+      const nodes = f.nodes.map(n => ({ y: n.y, z: n.z, i: n.i.map(v => Math.round(v * 1e7) / 1e7), o: n.o.map(v => Math.round(v * 1e7) / 1e7) }));
       return { f: normFr({ x: r1(x), type: 'free', nodes }), err: inZx(x) ? 0 : Math.max(f.eu, f.el) * q.scale };
     };
     // Abweichung des fertigen Rumpf-Körpers vom Netz je Prüfschnitt (mm)
-    const test = [];
-    for (let k = 1; k < 80; k++) {
+    // Mit Glättung auch vor dem ersten Prüfschnitt (Nase): dort lag die Libelle bis 0,8 mm innerhalb des Netzes, ungeprüft.
+    const test = [], kT = (smFr > 0 ? [0.25, 0.5, 0.75] : []).concat(Array.from({ length: 79 }, (_, i) => i + 1));
+    for (const k of kT) {
       const x = x1 * k / 80; if (inZx(x)) continue;
       const r = stAt(x); if (!r) continue;
       const pts = (r.can ? r.pts.filter(p => p[0] < r.can.y) : r.pts).filter((p, i) => i % 3 === 0);
@@ -1529,8 +2171,9 @@
       return mx;
     };
     // Spanten sparsam setzen: Nase, dickste Stelle, Heck; dann jeweils dort einen Spant, wo der Körper am weitesten vom Netz
-    // abweicht — bis die Toleranz passt oder die Höchstzahl erreicht ist (Mindestabstand 2 % der Länge).
-    const nMax = Math.max(2, Math.round(+opt.nFr || 14)), frTol = Math.max(0.1, +opt.frTol || 1), gap = 0.02 * x1;
+    // abweicht — bis die Toleranz passt oder die Höchstzahl erreicht ist (Mindestabstand 2 % der Länge, geglättet 1 % und
+    // an der Nase höchstens ¼ des Abstands zur Spitze).
+    const nMax = Math.max(2, Math.round(+opt.nFr || 14)), frTol = Math.max(0.1, +opt.frTol || 1), gap = (smFr > 0 ? 0.01 : 0.02) * x1;   // mit Glättung enger: Libelle x 245 lag 0,66 mm daneben, Prüfschnitt zu nah an zwei Spanten
     let iw = 0; for (let k = 0; k < D.length; k++) if (D[k].w > D[iw].w) iw = k;
     const xsF = [0.015 * x1, D[iw].x, x1 - 0.005 * x1].filter((x, k, a) => a.findIndex(y => Math.abs(y - x) < gap) === k);
     const frOf = new Map();
@@ -1541,18 +2184,32 @@
       build();
       return fr;
     };
+    // Mit „parametrisch bis X“ zählen nur Prüfschnitte davor: dahinter folgt die Feinform dem Netz ohnehin — vorher landeten
+    // die Spanten am Heck (dort nie besser als 4 mm), vorne blieben 400 mm Lücken, die Röhre fiel dazwischen ein (2026-12-09).
+    const xPl = +opt.parTo > 0 ? +opt.parTo + Math.max(0, +opt.parR || 0) : Infinity, tPl = test.filter(t => t.x <= xPl);
+    // Größte Abweichung über alle Prüfschnitte; liegt sie näher als gap an einem Spant, kommt der neue Spant in die Mitte
+    // der Lücke um sie herum (vorher zählte so ein Prüfschnitt gar nicht — Libelle x 500: 0,56 mm, „fertig“ bei 0,39).
+    // An der Nase ändern sich die Querschnitte schnell: mit Glättung dort Mindestabstand höchstens ¼ des Abstands zur Spitze.
+    const gapAt = x => smFr > 0 ? Math.min(gap, Math.max(0.002 * x1, 0.25 * x)) : gap;
+    const far = x => xsF.every(y => Math.abs(y - x) >= gapAt(Math.min(x, y))), skip = new Set();
     let fr = apply(), dev = 0;
     for (;;) {
       if (!model || model.err) break;
-      let wi = -1; dev = 0;
-      for (const t of test) { const e = devAt(t); if (e > dev && xsF.every(x => Math.abs(x - t.x) >= gap)) { dev = e; wi = t.x; } }
-      if (dev <= frTol || wi < 0 || xsF.length >= nMax) break;
-      xsF.push(wi); fr = apply();
+      let wt = null; dev = 0;
+      for (const t of tPl) { if (skip.has(t.x)) continue; const e = devAt(t); if (e > dev) { dev = e; wt = t; } }
+      if (!wt || dev <= frTol || xsF.length >= nMax) break;
+      let xn = wt.x;
+      if (!far(xn)) {
+        const lo = Math.max(smFr > 0 ? 0 : -Infinity, ...xsF.filter(y => y <= wt.x)), hi = Math.min(Infinity, ...xsF.filter(y => y > wt.x));   // vor dem ersten Spant: Lücke ab der Spitze
+        xn = isFinite(lo) && isFinite(hi) ? 0.5 * (lo + hi) : NaN;
+        if (!isFinite(xn) || !far(xn)) { skip.add(wt.x); continue; }
+      }
+      xsF.push(xn); fr = apply();
     }
     if (fr.length < 2) throw new Error(T('Zu wenige Spanten.'));
     let devAll = 0; if (model && !model.err) for (const t of test) devAll = Math.max(devAll, devAt(t));
     const nErr = Math.max(0, ...fr.map(q => q.err));
-    return { canZones: canZones.map(z => z.map(r1)), len: r1(x1), axes: 'XYZ'[L] + '/' + (us < 0 ? '−' : '') + 'XYZ'[U] + '/' + 'XYZ'[S], noseMin, zc: r2(zc), pts: LINES.map(k => out[k].length), errs, nFr: fr.length, nodes: nu + nl + 3, nodeErr: r2(nErr), dev: r2(devAll), fin: finN, wing: wingN, kh: khRep, tailCut };
+    return { smFr, smOut, outDev, canZones: canZones.map(z => z.map(r1)), len: r1(x1), axes: 'XYZ'[L] + '/' + (us < 0 ? '−' : '') + 'XYZ'[U] + '/' + 'XYZ'[S], noseMin, zc: r2(zc), pts: LINES.map(k => out[k].length), errs, nFr: fr.length, nodes: nu + nl + 3, nodeErr: r2(nErr), dev: r2(devAll), fin: finN, wing: wingN, kh: khRep, tailCut };
   }
   // ---- Kabinenhaube aus der Negativform (für „3D-Bearbeitung") ---------------------------------
   // fus: Rumpf-Dreiecke (Lage/Achsen, Ausschnittkante), molds: Liste Formkörper-Dreiecke. Der Hohlraum der Form ist der
@@ -1819,6 +2476,7 @@
   }
   // Kasten bei x inkl. Kreis-Spanten (Abweichung zum Kreis, weich bis zu den Nachbarspanten ausgeblendet).
   function boxAt(m, x) {
+    if (m.base) return baseBox(m, x);
     const b = boxBase(m, x);
     for (const c of m.circ) {
       let wt;
@@ -3584,9 +4242,11 @@
     const g = { pr, pt, free: true, plain: true, N: R.N, Pn: R.Pn, S: R.S, warns, y0, yMax, yB, h: Math.max(1, yMax - yB), xs, xe,
       xLE: xs, cr: xe - xs, tL: 0, tT: 0, tP: 0, cosP: 1, leR: 0, R: 0, tipRound: 0, fil: null,
       cap: +f.fThkMax > 0 ? +f.fThkMax / 2 : 0, tmR: tMax(pr), tmT: tMax(pt) };
+    // Feinform des Leitwerks (aus dem Netz): Umriss und Dicke um den Rest zum Netz ergänzen
+    if (m.fine && m.fine.fin && m.fine.finW > 0) { fineFinApply(g, m.fine.fin, m.fine.finW); xs = g.xs; xe = g.xe; }
     // Spitze (für die Lage des Höhenleitwerks): Sehne knapp unter dem höchsten Punkt
-    const X = finCross(R.N, yMax - Math.min(2, 0.01 * (yMax - y0)), 1);
-    g.xPT = X.length ? X[0] : xs; g.xT = X.length ? X[X.length - 1] : xe; g.yPT = g.yT = yMax; g.ct = g.xT - g.xPT;
+    const X = finCross(g.N, g.yMax - Math.min(2, 0.01 * (g.yMax - g.y0)), 1);
+    g.xPT = X.length ? X[0] : xs; g.xT = X.length ? X[X.length - 1] : xe; g.yPT = g.yT = g.yMax; g.ct = g.xT - g.xPT;
     // Ruder abgetrennt; „Ruderlinie am Rumpfende“: alle Umrisspunkte verschieben und neu rechnen
     g.rud = rudGeom(g, f);
     const dxE = rudShift(m, g, f);
@@ -3604,6 +4264,7 @@
       if (x < X[k] || x > X[k + 1]) continue;
       const c = X[k + 1] - X[k]; if (!(c > 1e-6)) return -1;
       const s = clamp((y - g.yB) / g.h, 0, 1), u = (x - X[k]) / c;
+      if (g.ffr) return fineFinT(g, y, u, s);
       let t = c * ((1 - s) * g.pr.t(u) + s * g.pt.t(u));
       if (g.cap > 0) { const tm = c * ((1 - s) * g.tmR + s * g.tmT); if (tm > g.cap) t *= g.cap / tm; }
       return t;
@@ -4054,7 +4715,11 @@
   // mit gleichen Schritten (~4 mm) traf jeder Spant die runde Spitze anders: gezackte Glanzlichter entlang der Nasenleiste.
   function finSamp(g, x, yLo, yTop, N) {
     const samp = []; for (let i = N; i >= 0; i--) { const y = yLo + (yTop - yLo) * i / N; samp.push([y, finT(g, x, y)]); }
+    // Feinform-Leitwerk: am Fuß quadratisch verdichten (Ausrundung in den Sockel/Rumpf aus dem Netz)
+    if (g.ffr && samp.length > 2) { const D = 4 * (yTop - yLo) / N, K = 16, keep = samp.filter(q => q[0] > yLo + D + 1e-9); for (let k = K - 1; k >= 1; k--) { const y = yLo + D * (k / K) * (k / K); keep.push([y, finT(g, x, y)]); } keep.push(samp[samp.length - 1]); samp.length = 0; samp.push(...keep); }
     let iF = -1; for (let i = 0; i < samp.length; i++) if (samp[i][1] >= 0) { iF = i; break; }
+    // Feinform-Leitwerk: auch wenn schon der oberste Punkt auf dem Rand liegt, darunter verdichten (runde Kuppe der Spitze)
+    if (iF === 0 && g.ffr && samp.length > 1) { const lo = samp[0][0], D = Math.min(4 * (yTop - yLo) / N, lo - yLo), K = 16, dense = []; for (let k = 1; k <= K; k++) { const y = lo - D * (k / K) * (k / K); dense.push([y, finT(g, x, y)]); } return [samp[0]].concat(dense, samp.slice(1).filter(q => q[0] < lo - D - 1e-9)); }
     if (iF <= 0) return samp;
     let lo = samp[iF][0], hi = samp[iF - 1][0]; for (let k = 0; k < 30; k++) { const m = (lo + hi) / 2; if (finT(g, x, m) >= 0) lo = m; else hi = m; }
     const D = Math.min(4 * (yTop - yLo) / N, lo - yLo), K = 16, dense = [];
@@ -4064,7 +4729,7 @@
   function finHalf(g, x, P) {
     if (!g) return P;
     if (g.ff && P && P.length >= 2) return finFilHalf(g, x, P);
-    const yTop = Math.min(finTop(g, x), g.yMax, g.hl ? hlwSeat(g.hl, x) : Infinity), N = 64, F = 1;
+    const yTop = Math.min(finTop(g, x), g.yMax, g.hl ? hlwSeat(g.hl, x) : Infinity), N = g.ffr ? 160 : 64, F = 1;   // Feinform: dichter (Netz-Genauigkeit)
     if (!(yTop > g.y0)) return P;
     const tagF = q => [q[0], q[1], F];
     // Umriss des Leitwerks bei x von oben nach unten (erster Punkt exakt auf dem Rand per Bisektion)
@@ -4080,8 +4745,19 @@
     // der Schnitt ist die reine Vereinigung beider Umrisse.
     if (g.plain) {
       if (iBrk > 0) { let lo = samp[iBrk - 1][0], hi = samp[iBrk][0]; for (let k = 0; k < 24; k++) { const mid = (lo + hi) / 2; if (finT(g, x, mid) >= 0) lo = mid; else hi = mid; } out.push([lo, Math.max(0, finT(g, x, lo)), F]); }
-      const e = out[out.length - 1]; out.push([e[0], 0, F]);
+      if (g.ffr && g.fL && !bLight) for (const q of out) q[3] = fineFinDev(g, x, q[0], q[1]);   // Feinform: Abweichung zum Netz (Anzeige; beim Ziehen nicht)
+      const e = out[out.length - 1]; out.push([e[0], 0, F, e[3] || 0]);
       if (!P || P.length < 2) { out.finFeat = [out[1], e, e, e]; return out; }
+      // Feinform: Leitwerk sitzt auf der Trennfläche des Rumpfs (beide aus demselben Netz) — aufsetzen statt vereinigen
+      // (deckungsgleiche Kanten an der Fuge brächten die Vereinigung durcheinander)
+      if (g.ffr && P.flatTop && e[0] >= P[0][0] - 2 && e[0] <= P[0][0] + 0.5 && e[1] > 0 && P.length > 2) {
+        // Punkte der Trennfläche unter dem Leitwerksfuß liegen innen: sie fallen auf den ersten Punkt außerhalb zusammen — so hat der
+        // Rumpfteil weiter genau die Punktzahl des Netzschnitts und geht unverändert ins Gitter (sonst neu abgetastet: Ecken weg)
+        let i = 1; while (i < P.length - 2 && P[i][1] < e[1] - 1e-9 && P[i][0] >= P[0][0] - 1e-6) i++;
+        const res = out.slice(0, out.length - 1).concat(new Array(i).fill(P[i]), P.slice(i));
+        res.finFeat = [out[1], e, P[i], P[i]];
+        return res;
+      }
       return unionHalf(out, P, F);
     }
     // Merkpunkte (scharfe Kanten): obere Ecke Abschluss/Flanke, untere Ecke, Verschneidung mit dem Rumpf, Rumpfanfang
@@ -4325,7 +5001,9 @@
     for (let k = 0; k < K; k++) {
       const s = L * k / (K - 1); while (j < n - 2 && cum[j + 1] < s) j++;
       const d = cum[j + 1] - cum[j], t = d > 1e-12 ? clamp((s - cum[j]) / d, 0, 1) : 0, A = P[j], B = P[j + 1];
-      out.push([A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t, Math.max(A[2] || 0, B[2] || 0)]);
+      const q = [A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t, Math.max(A[2] || 0, B[2] || 0)];
+      if (A.length > 3 || B.length > 3) q.push((A[3] || 0) + ((B[3] || 0) - (A[3] || 0)) * t);   // Feinform: Abweichung zum Netz mitführen
+      out.push(q);
     }
     return out;
   }
@@ -4373,15 +5051,18 @@
     }
     Q.feat = feat; return Q;
   }
-  function resamplePieces(P, cnt, lam) {
+  // fo (Feinform): pass = Abschnitt mit genau passender Punktzahl unverändert übernehmen (Rumpfring = Netzschnitt), lamLast =
+  // Krümmungsanteil für den letzten Abschnitt (Rumpf unter einem Anbau, wie die Abtastung des Netzes)
+  function resamplePieces(P, cnt, lam, fo) {
     P = floatPieces(P, cnt);
     const bd = [0].concat(P.feat, [P.length - 1]), out = [];
     for (let j = 0; j < cnt.length; j++) {
-      const a = bd[j], b = Math.max(bd[j], bd[j + 1]), sub = P.slice(a, b + 1);
-      const r = sub.length >= 2 ? resampleRing(sub, cnt[j] + 1, lam) : new Array(cnt[j] + 1).fill(0).map(() => [sub[0][0], sub[0][1], sub[0][2] || 0]);
+      const a = bd[j], b = Math.max(bd[j], bd[j + 1]), sub = P.slice(a, b + 1), last = j === cnt.length - 1;
+      const r = fo && fo.pass && sub.length === cnt[j] + 1 ? sub.map(q => q.slice())
+        : sub.length >= 2 ? resampleRing(sub, cnt[j] + 1, fo && last && fo.lamLast > 0 ? fo.lamLast : lam) : new Array(cnt[j] + 1).fill(0).map(() => [sub[0][0], sub[0][1], sub[0][2] || 0]);
       // Jeder Merkpunkt steht doppelt im Ring (Ende des einen, Anfang des nächsten Abschnitts): so bekommt eine
       // scharfe Kante dort je Seite eine eigene Normale und Farbe (meshFromGrid, crease) — wie nach einer booleschen Operation.
-      if (sub.length >= 2 && ringLen(sub, 0, sub.length - 1) > 1e-9) { const tg = r[r.length >> 1][2] || 0, e = r.length - 1; r[0] = [r[0][0], r[0][1], tg]; r[e] = [r[e][0], r[e][1], tg]; }
+      if (sub.length >= 2 && ringLen(sub, 0, sub.length - 1) > 1e-9) { const tg = r[r.length >> 1][2] || 0, e = r.length - 1; r[0] = [r[0][0], r[0][1], tg, r[0][3] || 0]; r[e] = [r[e][0], r[e][1], tg, r[e][3] || 0]; }
       for (let i = 0; i < r.length; i++) out.push(r[i]);
     }
     return out;
@@ -4389,14 +5070,18 @@
   // Halbspant bei x inkl. Anbauten: [[y,z,tag],…] von oben nach unten (erster/letzter Punkt z = 0).
   const FINE = 480;
   function halfAt(m, x) {
+    if (m.base) return baseHalf(m, x);
     if (m.boom && x > m.boom.xT + 1e-9) return boomHalf(m, x);
     let P = null, extra = 0;
     // Rumpf fein abgetastet (FINE Punkte je Bezier-Segment): das Gitter tastet den Ring abschnittsweise neu ab
     // (Anbauten-Merkpunkte). Läge es auf dem groben Sehnenzug, wanderten dessen Ecken von Spalte zu Spalte gegen
     // die Gitterzeilen -> Facetten-Treppen über den ganzen Rumpf (Zebra). extra = Mehrpunkte gegenüber grob (für K).
     if (x >= m.x0 - 1e-9 && x <= m.x1 + 1e-9) {
-      const sp = secParams(m, x), ps = perSegOf(m, sp.nodes), pf = Math.max(ps, Math.ceil(FINE / Math.max(1, sp.nodes.length - 1)));
-      P = polyOf(sp.nodes, pf).map(q => [q[0], q[1] > 0 ? q[1] : 0, 0]); extra = (sp.nodes.length - 1) * (pf - ps);
+      if (fineBody(m)) P = fineBodyAt(m, x);   // Netzschnitt + Änderung der Grundform (Feinform)
+      else {
+        const sp = secParams(m, x), ps = perSegOf(m, sp.nodes), pf = Math.max(ps, Math.ceil(FINE / Math.max(1, sp.nodes.length - 1)));
+        P = polyOf(sp.nodes, pf).map(q => [q[0], q[1] > 0 ? q[1] : 0, 0]); extra = (sp.nodes.length - 1) * (pf - ps);
+      }
     }
     if (m.wing) P = wingHalf(m.wing, x, P);
     const fp = P && P.featPts;
@@ -4468,10 +5153,10 @@
     return { x, top, bot, w, h, nodes };
   }
   // Reiner Rumpf-Halbspant ohne Anbauten: [[y,z],…] von oben nach unten.
-  function bodyHalf(m, x) { const sp = secParams(m, x); return polyOf(sp.nodes, perSegOf(m, sp.nodes)).map(q => [q[0], q[1] > 0 ? q[1] : 0]); }
+  function bodyHalf(m, x) { if (m.base) return baseHalf(m, x).map(q => [q[0], q[1]]); if (fineBody(m)) return fineBodyAt(m, clamp(x, m.x0, m.x1)).map(q => [q[0], q[1]]); const sp = secParams(m, x); return polyOf(sp.nodes, perSegOf(m, sp.nodes)).map(q => [q[0], q[1] > 0 ? q[1] : 0]); }
   // wie bodyHalf, aber so fein wie das Gitter (halfAt, FINE) — für Fußpunkte der Anformung: das grobe Polygon liegt bis
   // ~0,04 mm innerhalb der Kontur, die Übergangskurven begannen dann unter der Rumpfhaut (feine Rinne längs des Fußes)
-  function bodyHalfFine(m, x) { const sp = secParams(m, x), ps = perSegOf(m, sp.nodes), pf = Math.max(ps, Math.ceil(FINE / Math.max(1, sp.nodes.length - 1))); return polyOf(sp.nodes, pf).map(q => [q[0], q[1] > 0 ? q[1] : 0]); }
+  function bodyHalfFine(m, x) { if (m.base) return baseHalf(m, x).map(q => [q[0], q[1]]); if (fineBody(m)) return fineBodyAt(m, clamp(x, m.x0, m.x1)).map(q => [q[0], q[1]]); const sp = secParams(m, x), ps = perSegOf(m, sp.nodes), pf = Math.max(ps, Math.ceil(FINE / Math.max(1, sp.nodes.length - 1))); return polyOf(sp.nodes, pf).map(q => [q[0], q[1] > 0 ? q[1] : 0]); }
   function secHalfZ(m, x, y) { const P = bodyHalf(m, clamp(x, m.x0, m.x1)); const c = crossY(P, clamp(y, P[P.length - 1][0] + 1e-6, P[0][0] - 1e-6)); return c ? c.z : 0; }
   function secHalf(m, x) { return halfAt(m, x).map(q => [x, q[0], q[1]]); }
   // ---- Rückgängig / Wiederholen (Strg+Z, Strg+Y bzw. Strg+Umschalt+Z) ----------------------------------------
@@ -4480,7 +5165,7 @@
   // egal ob er aus der Seitenleiste, vom Ziehen eines Griffs oder von außen kommt. Laden/Speichern des Projekts leert den
   // Verlauf — zurück geht es höchstens bis zum letzten Speicherstand. Eigene Spantbilder (f.bgSrc) liegen nur einmal im Pool.
   const HIST_SKIP = new Set(['rproView', 'rproSel', 'rproPt', 'rproCutX', 'rproImgSrc', 'rproImgVec', 'rproImgOp', 'rproRender', 'rproShowSt',
-    'rproShowTan', 'rproShowWing', 'rproComb', 'rproCombLen', 'rproAna', 'rproKhHide']);
+    'rproShowTan', 'rproShowWing', 'rproComb', 'rproCombLen', 'rproAna', 'rproKhHide', 'rproBSel']);
   const HIST_KEYS = Object.keys(DEF).filter(k => !HIST_SKIP.has(k)), HIST_MAX = 300;
   // touched: seit dem letzten Schritt wurde in der Rumpf-Ansicht oder der Seitenleiste bedient. Nur dann wird eine Änderung
   // ein Schritt; ohne Bedienung (Selbst-Ergänzung fehlender Werte beim ersten Aufbau, Übergabe aus anderen Reitern) wird sie
@@ -4537,28 +5222,55 @@
     if (u) { u.disabled = !hist.undo.length; u.title = T('Rückgängig (Strg+Z)') + (hist.undo.length ? ' — ' + hist.undo.length + ' ' + T('Schritte') : ''); }
     if (r) { r.disabled = !hist.redo.length; r.title = T('Wiederholen (Strg+Y)') + (hist.redo.length ? ' — ' + hist.redo.length + ' ' + T('Schritte') : ''); }
   }
+  // Rumpfkörper (Umrisse + Spanten) in m vorbereiten: Umriss-Segmente, Spantparameter, Knoten-Überblendung, Kreis-Spanten.
+  // o = normierte Umrisse, FR = Spanten nach X sortiert. Genutzt von build() und für die eingepasste Grundform der Feinform.
+  function bodyCore(m, o, FR) {
+    const L = { top: outSegs(o.top), bot: outSegs(o.bot), w: outSegs(o.w) };
+    const x0 = o.top[0].x, x1 = o.top[o.top.length - 1].x;
+    if (!(x1 - x0 > 1e-9)) throw new Error(T('Rumpf hat keine Ausdehnung.'));
+    const Nu = Math.max(6, Math.round(C('rproNu')));
+    Object.assign(m, { FR, L, x0, x1, xs: x0, xe: x1, Nu });
+    prepFormers(m);
+    m.bad = FR.map((f, j) => f.type === 'rect' ? rectNodes(m.P[j], boxBase(m, f.x)).bad : '');
+    m.FN = FR.map((f, j) => f.type === 'free' ? straighten(f.nodes) : shapeNodes(f.type, m.P[j], boxBase(m, f.x)));
+    Object.assign(m, prepMorph(FR.map(f => f.x), m.FN, FR.map(f => f.jmp === 'b')));
+    m.circ = [];
+    FR.forEach((f, j) => {
+      if (f.type !== 'circle') return;
+      const b = boxBase(m, f.x), D = m.P[j].dia > 0 ? m.P[j].dia : (b.h + 2 * b.w) / 2, c = (b.top + b.bot) / 2;
+      m.circ.push({ x: f.x, xl: j > 0 ? FR[j - 1].x : null, xr: j < FR.length - 1 ? FR[j + 1].x : null, dT: c + D / 2 - b.top, dB: c - D / 2 - b.bot, dW: D / 2 - b.w });
+    });
+    return m;
+  }
+  // 3D-Netz erst bei Bedarf (2026-12-06): In Seiten-, Drauf- und Spantansicht ist es nicht zu sehen — dort rechnet build() nur
+  // Linien und Gitter (Feinform: gleichmäßige Spalten), model.lazy. Das Netz entsteht beim Wechsel auf 3D/Schnitt (draw) oder
+  // wenn ein Abnehmer es braucht (needMesh: Exporte, api() für andere Reiter). Vorher hing jede Änderung in 2D sekundenlang.
+  let forceMesh = 0;
+  function lazyNow() { if (forceMesh) return false; const v = C('rproView'); return state.activeTab === 'rpro' && (v === 'side' || v === 'top' || v === 'sec'); }
+  function fullBuild() { forceMesh++; try { return build(); } finally { forceMesh--; } }
+  function needMesh() { if (!model || !model.mesh || model.lazy) fullBuild(); }
+  // Begrenzung aus dem Halb-Gitter G[a][b] = [x, y, z ≥ 0] (gespiegelt) — wie meshBounds, ohne Netz
+  function gridBounds(G) {
+    const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+    for (const row of G) for (const p of row) for (let k = 0; k < 3; k++) { if (p[k] < mn[k]) mn[k] = p[k]; if (p[k] > mx[k]) mx[k] = p[k]; }
+    if (!isFinite(mn[0])) return { mn: [0, 0, 0], mx: [1, 1, 1] };
+    const zm = Math.max(Math.abs(mn[2]), Math.abs(mx[2])); mn[2] = -zm; mx[2] = zm;
+    return { mn, mx };
+  }
   function build() {
+    if (baseOn()) { buildBase(); markFresh(); return model; }   // auch hier: buildSidebar danach baut nicht doppelt
     outlines(); formers(); enforceFix(); syncCircleOutlines(null); enforceFix();
     histCommit();
-    const o = outlines(), FR = formers().slice().sort((a, b) => a.x - b.x);
+    // prevM nur beim Ziehen (Vorschau übernimmt dessen Netz) — sonst hielte es das alte Modell (Millionen Dreiecke) während des
+    // ganzen Aufbaus fest: doppelter Speicher, die Speicherbereinigung bremst alles um ein Vielfaches
+    const o = outlines(), FR = formers().slice().sort((a, b) => a.x - b.x), prevM = bLight ? model : null, lazy = lazyNow();
     model = { FR };
     try {
       if (!FR.length) throw new Error(T('Mindestens ein Spant nötig.'));
-      const L = { top: outSegs(o.top), bot: outSegs(o.bot), w: outSegs(o.w) };
-      const x0 = o.top[0].x, x1 = o.top[o.top.length - 1].x;
-      if (!(x1 - x0 > 1e-9)) throw new Error(T('Rumpf hat keine Ausdehnung.'));
-      const Nu = Math.max(6, Math.round(C('rproNu'))), Nv = Math.max(8, Math.round(C('rproNv')));
-      Object.assign(model, { L, x0, x1, xs: x0, xe: x1, Nu });
-      prepFormers(model);
-      model.bad = FR.map((f, j) => f.type === 'rect' ? rectNodes(model.P[j], boxBase(model, f.x)).bad : '');
-      model.FN = FR.map((f, j) => f.type === 'free' ? straighten(f.nodes) : shapeNodes(f.type, model.P[j], boxBase(model, f.x)));
-      Object.assign(model, prepMorph(FR.map(f => f.x), model.FN, FR.map(f => f.jmp === 'b')));
-      model.circ = [];
-      FR.forEach((f, j) => {
-        if (f.type !== 'circle') return;
-        const b = boxBase(model, f.x), D = model.P[j].dia > 0 ? model.P[j].dia : (b.h + 2 * b.w) / 2, c = (b.top + b.bot) / 2;
-        model.circ.push({ x: f.x, xl: j > 0 ? FR[j - 1].x : null, xr: j < FR.length - 1 ? FR[j + 1].x : null, dT: c + D / 2 - b.top, dB: c - D / 2 - b.bot, dW: D / 2 - b.w });
-      });
+      bodyCore(model, o, FR);
+      const x0 = model.x0, x1 = model.x1, Nu = model.Nu, Nv = Math.max(8, Math.round(C('rproNv')));
+      // Feinform (Netz-Rest zur Grundform): vor den Anbauten, die setzen auf den fertigen Rumpf auf
+      try { model.fine = fineSetup(model); } catch (e) { console.warn('Rumpf: Feinform', e); model.fine = null; model.fineErr = e.message; }
       model.wing = wingGeom(model); model.fin = finGeom(model);
       // Rumpfboot: Körper endet am Übergang, dahinter nur die Einschnürung (Leitwerk sitzt am Rohr, nicht am Boot)
       model.boom = boomGeom(model);
@@ -4574,6 +5286,14 @@
       // Längsabtastung gleichmäßig, dazu exakt an jedem Spant
       const xsList = []; for (let b = 0; b <= Nv; b++) xsList.push(model.xs + (model.xe - model.xs) * b / Nv);
       for (const f of FR) if (f.x > model.xs + 0.05 && f.x < model.xe - 0.05) xsList.push(f.x);
+      // Feinform: alle Spalten des Netzes (dort, wo sich der Querschnitt ändert; bis auf µm an Formsprüngen) — beim Ziehen nur
+      // die gleichmäßigen (Vorschau, beim Loslassen wieder voll); Leitwerk mit Feinform dicht (runde Nasenleiste schräg geschnitten)
+      if (model.fine) {
+        const fz = model.fine;
+        // (im rein parametrischen Teil nicht: dort ist der Rumpf glatt, die gleichmäßigen Spalten genügen)
+        if (!bLight && !lazy && fz.bodyOn) for (const xf of fz.d.D.xs) { const x = fz.toE(xf); if (x > model.xs + 1e-4 && x < model.xe - 1e-4 && fz.w(x) > 0) xsList.push(x); }
+        const g = model.fin; if (g && g.ffr) { const n = bLight || lazy ? 60 : 240; for (let i = 0; i <= n; i++) { const x = g.xs + (g.xe - g.xs) * i / n; if (x > model.xs + 0.05 && x < model.xe - 0.05) xsList.push(x); } }
+      }
       // Stumpfes Heck, Anbau (Leitwerk) ragt darüber hinaus: Spalte genau am Rumpfende und eine dicht dahinter (ohne Rumpf)
       // -> ebene Stirnfläche statt eines schrägen Trichters bis zur nächsten Spalte
       if (model.xe > model.x1 + 0.1 && lineAt(model.L.w, model.x1) > 0.5) { xsList.push(model.x1, model.x1 + 0.03); }
@@ -4679,7 +5399,8 @@
         for (const d of [0.08, 0.14, 0.22, 0.32, 0.45, 0.6]) xsList.push(c0 - d, c0 + d);
         xsList.sort((a, b) => a - b);
       }
-      const XS = xsList.filter((x, i) => i === 0 || x - xsList[i - 1] > 0.02);
+      // Feinform: Netzspalten liegen an Formsprüngen nur µm auseinander (Teil beginnt/endet abrupt) — nicht zusammenlegen
+      const gapMin = model.fine ? 1e-4 : 0.02, XS = xsList.filter((x, i) => i === 0 || x - xsList[i - 1] > gapMin);
       // Stirnwände (Ausschnitt vor der Nase / hinter der Endleiste, Stummel an Nase und stumpfer Endleiste) bekommen
       // doppelte Spalten (scharfe Kante)
       if (model.wing) {
@@ -4706,41 +5427,59 @@
       model.gridBuild = true;
       try { XS.forEach((x, b) => { const r = spg && spg[b] ? boomHalf(model, x) : halfAt(model, x); rings.push(r); K = Math.max(K, r.length - (r.extra || 0)); }); }
       finally { model.gridBuild = false; }
-      K = Math.min(600, Math.max(2 * Nu, K));
-      const pw = model.wing || model.vt || (model.fin && model.fin.sharp) ? piecewisePlan(rings, K, (model.wing && model.wing.mode === 'fil') || (model.vt && model.vt.mode === 'fil') || (model.fin && model.fin.ff) ? 0.06 : 0) : null; if (pw) K = pw.K;
+      // Feinform, Ziehen in Seiten-/Drauf-/Spantansicht: nur die Kontur (weiße Linie) aus den Schnitten, Gitter und 3D-Netz vom
+      // letzten Stand (dort unsichtbar, kosteten aber den Großteil je Mausbewegung) — beim Loslassen wieder voll
+      const v2 = C('rproView');
+      if (bLight && model.fine && v2 !== '3d' && v2 !== 'cut' && prevM && prevM.G && prevM.mesh && !prevM.err) {
+        const sil = { top: [], bot: [], w: [] };
+        rings.forEach((r, b) => { let y0 = Infinity, y1 = -Infinity, z1 = 0; for (const q of r) { if (q[0] < y0) y0 = q[0]; if (q[0] > y1) y1 = q[0]; if (q[1] > z1) z1 = q[1]; } sil.top.push([XS[b], y1]); sil.bot.push([XS[b], y0]); sil.w.push([XS[b], z1]); });
+        for (const k of ['G', 'TG', 'mesh', 'devMesh', 'devRef', 'dMax', 'bounds', 'vbounds', 'ntri', 'vol', 'kRef', 'wingMesh', 'hlwMesh', 'rudMesh', 'boomMesh', 'vtBores']) model[k] = prevM[k];
+        model.fineSil = sil; model.light = true; return model;
+      }
+      // Feinform: Zeilen = Punkte des Netzschnitts (Kb, je Spalte gleiche Umfangslage) — unverändert übernommen, sonst ginge die
+      // Genauigkeit beim Neuabtasten verloren; nur wo ein Anbau den Rumpfring kürzt, wird dessen Rest neu verteilt
+      const Kb = fineBody(model) ? model.fine.d.D.K : 0;
+      K = Kb ? Kb : Math.min(600, Math.max(2 * Nu, K));
+      const pw = model.wing || model.vt || (model.fin && model.fin.sharp) ? piecewisePlan(rings, K, (model.wing && model.wing.mode === 'fil') || (model.vt && model.vt.mode === 'fil') || (model.fin && model.fin.ff) ? 0.06 : 0) : null;
+      if (pw && Kb) { const j = pw.cnt.length - 1; pw.cnt[j] = Math.max(pw.cnt[j], Kb - 1); pw.K = pw.cnt.reduce((a, b) => a + b, 0) + pw.cnt.length; }
+      if (pw) K = pw.K;
       // Krümmungsanteil der Zeilenverteilung nur mit Leitwerks-Anformung (schmale, hohe Kehle mit engem Fuß); die anderen
       // Übergänge bleiben wie bisher
       if (pw && model.fin && model.fin.ff) pw.lam = 2;
-      const G = [], TG = []; for (let a = 0; a < K; a++) { G.push(new Array(NB)); TG.push(new Array(NB)); }
+      // Feinform-Leitwerk: Zeilen nach Bogenlänge + Drehung verteilen wie beim Netz (Spitze, Fuß), dafür etwas mehr Zeilen
+      if (pw && Kb && model.fin && model.fin.ffr) { pw.lam = model.fine.d.pr.lam; for (let j = 0; j + 1 < pw.cnt.length; j++) pw.cnt[j] = Math.ceil(pw.cnt[j] * 1.5); pw.K = pw.cnt.reduce((a, b) => a + b, 0) + pw.cnt.length; K = pw.K; }
+      const G = [], TG = [], DV = Kb ? [] : null; for (let a = 0; a < K; a++) { G.push(new Array(NB)); TG.push(new Array(NB)); if (DV) DV.push(new Float64Array(NB)); }
+      const fineOpt = Kb ? { pass: true, lamLast: model.fine.d.pr.lam } : null;
+      let dMax = 0;
       for (let b = 0; b < NB; b++) {
-        const P = pw ? resamplePieces(rings[b], pw.cnt, pw.lam) : resampleRing(rings[b], K);
-        for (let a = 0; a < K; a++) { G[a][b] = [XS[b], P[a][0], P[a][1] > 0 ? P[a][1] : 0]; TG[a][b] = P[a][2] || 0; }
-      }
-      // Längskrümmung je Gitterpunkt (in Rumpfrichtung, + = nach außen gewölbt) für die 3D-Analyse
-      const KV = [];
-      for (let a = 0; a < K; a++) {
-        const row = new Array(NB).fill(0);
-        for (let b = 1; b + 1 < NB; b++) {
-          const p0 = G[a][b - 1], p1 = G[a][b], p2 = G[a][b + 1], e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]], e2 = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]];
-          const l1 = Math.hypot(...e1), l2 = Math.hypot(...e2); if (l1 < 1e-9 || l2 < 1e-9) continue;
-          const kv = [0, 1, 2].map(c => 2 * (e2[c] / l2 - e1[c] / l1) / (l1 + l2));
-          const qa = G[Math.max(0, a - 1)][b], qb = G[Math.min(K - 1, a + 1)][b], dy = qb[1] - qa[1], dz = qb[2] - qa[2], ln = Math.hypot(dy, dz);
-          if (ln > 1e-9) row[b] = -(kv[1] * dz - kv[2] * dy) / ln;
+        const r = rings[b], P = pw ? resamplePieces(r, pw.cnt, pw.lam, fineOpt) : Kb && r.length === K ? r : resampleRing(r, K);
+        for (let a = 0; a < K; a++) {
+          G[a][b] = [XS[b], P[a][0], P[a][1] > 0 ? P[a][1] : 0]; TG[a][b] = P[a][2] || 0;
+          if (DV) { const v = P[a][3] || 0; DV[a][b] = v; if (Math.abs(v) > dMax) dMax = Math.abs(v); }
         }
-        row[0] = row[1]; row[NB - 1] = row[NB - 2]; KV.push(row);
       }
-      const CV = model.kh && model.kh.N ? G.map(row => row.map(p => model.kh.sd(p[0], p[1]))) : null;
-      // Anformung des Seitenleitwerks: die Merkpunkte Leitwerk/Kehle und Kehle/Rumpf sind per Konstruktion tangential — dort nie
-      // eine Kante. Sonst schaltet die 30°-Schwelle (grob abgetasteter Spantschnitt) von Spalte zu Spalte um: dunkle Streifen.
-      let smooth = null;
-      if (pw && model.fin && model.fin.ff) {
-        smooth = new Set(); const end = j => { let s = 0; for (let i = 0; i <= j; i++) s += pw.cnt[i] + 1; return s; };
-        for (const j of [1, 2, 3]) { const e = end(j); smooth.add(e - 1); smooth.add(e); }
+      if (lazy) Object.assign(model, { G, TG, bounds: gridBounds(G), lazy: true });   // 2D-Ansicht: kein Netz (siehe lazyNow)
+      else {
+        const KV = kvOfGrid(G);
+        const CV = model.kh && model.kh.N ? G.map(row => row.map(p => model.kh.sd(p[0], p[1]))) : null;
+        // Anformung des Seitenleitwerks: die Merkpunkte Leitwerk/Kehle und Kehle/Rumpf sind per Konstruktion tangential — dort nie
+        // eine Kante. Sonst schaltet die 30°-Schwelle (grob abgetasteter Spantschnitt) von Spalte zu Spalte um: dunkle Streifen.
+        let smooth = null;
+        if (pw && model.fin && model.fin.ff) {
+          smooth = new Set(); const end = j => { let s = 0; for (let i = 0; i <= j; i++) s += pw.cnt[i] + 1; return s; };
+          for (const j of [1, 2, 3]) { const e = end(j); smooth.add(e - 1); smooth.add(e); }
+        }
+        let mesh = meshFromGrid(G, { mirror: true, seam: true, tags: TG, kv: KV, cv: CV, crease: !!pw || !!model.boom, smooth });
+        if (model.fin && model.fin.hl && model.fin.hl.cross) { try { mesh = stubUnion(mesh, model); } catch (e) { console.warn('Rumpf: Kreuzleitwerk-Stummel', e); } }
+        model.kRef = kRefOf(KV);
+        Object.assign(model, { G, TG, mesh, bounds: meshBounds(mesh), ntri: mesh.ntri, vol: meshVolume(mesh) });
+        // Feinform: Abweichung zum Netz je Gitterpunkt (Farbe wie im Grundkörper-Modus); Ecken in derselben Reihenfolge wie meshFromGrid
+        if (DV && mesh.kv && mesh.kv.length >= 2 * K * NB && !(model.fin && model.fin.hl && model.fin.hl.cross)) {
+          const dv = new Float32Array(mesh.kv.length); let o = 0; for (let s = 0; s < 2; s++) for (let a = 0; a < K; a++) for (let b = 0; b < NB; b++) dv[o++] = DV[a][b];
+          Object.assign(model, { devMesh: Object.assign({}, mesh, { kv: dv }), dMax, devRef: Math.max(dMax, 0.08) });
+        }
+        if (model.fine && bLight) model.light = true;
       }
-      let mesh = meshFromGrid(G, { mirror: true, seam: true, tags: TG, kv: KV, cv: CV, crease: !!pw || !!model.boom, smooth });
-      if (model.fin && model.fin.hl && model.fin.hl.cross) { try { mesh = stubUnion(mesh, model); } catch (e) { console.warn('Rumpf: Kreuzleitwerk-Stummel', e); } }
-      { const all = []; for (const r of KV) for (const v of r) all.push(Math.abs(v)); all.sort((p, q) => p - q); model.kRef = all[Math.floor(all.length * 0.75)] || 1e-3; }
-      Object.assign(model, { G, TG, mesh, bounds: meshBounds(mesh), ntri: mesh.ntri, vol: meshVolume(mesh) });
       try { model.wingMesh = wingMesh(model); } catch (e) { console.warn('Rumpf: Tragfläche nicht darstellbar', e); model.wingMesh = null; }
       try { model.hlwMesh = hlwMesh(model); } catch (e) { console.warn('Rumpf: Höhenleitwerk nicht darstellbar', e); model.hlwMesh = null; }
       try { model.rudMesh = rudMesh(model); } catch (e) { console.warn('Rumpf: Ruder nicht darstellbar', e); model.rudMesh = null; }
@@ -4750,7 +5489,755 @@
       model.vbounds = model.bounds;
       if (model.boomMesh) { const b = meshBounds(model.boomMesh), a = model.bounds; model.vbounds = { mn: a.mn.map((v, k) => Math.min(v, b.mn[k])), mx: a.mx.map((v, k) => Math.max(v, b.mx[k])) }; }
     } catch (e) { console.error(e); model.err = e.message; }
+    // Stand des eben gebauten Modells — die Seitenleiste baut im selben Ablauf (build(); buildSidebar()) nicht noch einmal
+    markFresh();
     return model;
+  }
+  let freshSig = null;
+  function markFresh() { if (model && !model.light && !model.err) { freshSig = histSnap(); if (typeof queueMicrotask === 'function') queueMicrotask(() => { freshSig = null; }); else freshSig = null; } }
+  function modelFresh() { return !!(freshSig && model && !model.light && !model.err && !(model.lazy && !lazyNow()) && freshSig === histSnap()); }
+
+  // Längskrümmung je Gitterpunkt (in Rumpfrichtung, + = nach außen gewölbt) für die 3D-Analyse
+  function kvOfGrid(G) {
+    const K = G.length, NB = G[0].length, KV = [];
+    for (let a = 0; a < K; a++) {
+      const row = new Array(NB).fill(0);
+      for (let b = 1; b + 1 < NB; b++) {
+        const p0 = G[a][b - 1], p1 = G[a][b], p2 = G[a][b + 1], e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]], e2 = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]];
+        const l1 = Math.hypot(...e1), l2 = Math.hypot(...e2); if (l1 < 1e-9 || l2 < 1e-9) continue;
+        const kv = [0, 1, 2].map(c => 2 * (e2[c] / l2 - e1[c] / l1) / (l1 + l2));
+        const qa = G[Math.max(0, a - 1)][b], qb = G[Math.min(K - 1, a + 1)][b], dy = qb[1] - qa[1], dz = qb[2] - qa[2], ln = Math.hypot(dy, dz);
+        if (ln > 1e-9) row[b] = -(kv[1] * dz - kv[2] * dy) / ln;
+      }
+      if (NB > 1) { row[0] = row[1]; row[NB - 1] = row[NB - 2]; }
+      KV.push(row);
+    }
+    return KV;
+  }
+  function kRefOf(KV) { const all = []; for (const r of KV) for (const v of r) all.push(Math.abs(v)); all.sort((p, q) => p - q); return all[Math.floor(all.length * 0.75)] || 1e-3; }
+
+  // ---------- Grundkörper: Netz 1:1 als Rumpf (rpbase.js) ----------------------------------------
+  // Das Netz (z. B. aus der 3D-Bearbeitung) IST der Rumpf: Querschnitte exakt aus dem Netz geschnitten und je Spalte mit K
+  // Punkten abgetastet (Abweichung ≤ Genauigkeit). Bearbeitet wird nur über Korrekturen — ohne Korrektur bleibt die Form exakt:
+  //  – Umriss: Oberkante, Unterkante, halbe Breite, Dickenlinie als Verschiebung Δ an Stellen x mit Einflussbereich (weich, C2);
+  //    der Querschnitt folgt affin (oberhalb/unterhalb der Dickenlinie getrennt, Breite gestreckt);
+  //  – Spant: Punkte längs des Umfangs verschieben (Δy, Δz, Bereich längs des Umfangs), längs X über den Bereich der Spantlage
+  //    überblendet; Spantlagen ohne Punkte bleiben unverändert (und begrenzen die Überblendung) — sie sind zugleich die Spanten
+  //    für „Rumpf Spanten“, Formenbau usw.
+  // Anbauten (Tragflächenübergang, Leitwerk, Haube) des parametrischen Rumpfs gelten hier nicht: sie sind Teil des Netzes.
+  const BASES = new Map();   // id -> Netz-Speicher (RproBase.create); die letzten wenigen, damit Rückgängig über eine Übernahme geht
+  let bLight = false;        // build() während des Ziehens eines Griffs: Netz nicht neu aufbauen
+  const RPB = () => window.RproBase;
+  const BLINES = ['top', 'bot', 'w', 'yw'];
+  const BLINE_NAME = { top: 'Oberkante', bot: 'Unterkante', w: 'halbe Breite', yw: 'Dickenlinie' };
+  function BED() { const e = state.cfg.rproBaseEd; return e && typeof e === 'object' && e.id ? e : null; }
+  function baseOn() { return !!BED(); }
+  function baseStore() { const e = BED(); return e ? BASES.get(e.id) || null : null; }
+  function baseKeep(st) { BASES.delete(st.id); BASES.set(st.id, st); while (BASES.size > 4) BASES.delete(BASES.keys().next().value); }
+  function bedNorm(e) {
+    if (!e.out || typeof e.out !== 'object') e.out = {};
+    for (const k of BLINES) if (!Array.isArray(e.out[k])) e.out[k] = [];
+    if (!Array.isArray(e.fr)) e.fr = [];
+    for (const f of e.fr) if (!Array.isArray(f.pts)) f.pts = [];
+    if (!e.sc || typeof e.sc !== 'object') e.sc = { x: 1, y: 1, z: 1 };
+    for (const a of ['x', 'y', 'z']) if (!(+e.sc[a] > 0)) e.sc[a] = 1;
+    if (!(+e.tol > 0)) e.tol = 0.02;
+    return e;
+  }
+  // Auswahl (geprüft): { t: 'k' Umriss-Korrektur (line, k) | 'f' Spantlage (i) | 'p' Spantpunkt (i, k) | '', fi: Spant der Spantansicht }
+  // ln: zuletzt gewählte Umrisslinie (Tabelle der Seitenleiste)
+  function bSel() {
+    const e = BED(), s = C('rproBSel'); if (!e) return { t: '', fi: -1, ln: null };
+    const n = e.fr.length, fi = s && s.fi >= 0 && s.fi < n ? s.fi : (n ? 0 : -1), ln = s && BLINES.includes(s.ln) ? s.ln : null;
+    if (!s) return { t: '', fi, ln };
+    if (s.t === 'k' && e.out[s.line] && e.out[s.line][s.k]) return { t: 'k', line: s.line, k: s.k, fi, ln: s.line };
+    if (s.t === 'f' && s.i >= 0 && s.i < n) return { t: 'f', i: s.i, fi: s.i, ln };
+    if (s.t === 'p' && s.i >= 0 && s.i < n && e.fr[s.i].pts[s.k]) return { t: 'p', i: s.i, k: s.k, fi: s.i, ln };
+    return { t: '', fi, ln };
+  }
+  function bSelSet(o) { const cur = bSel(); S('rproBSel', Object.assign({ fi: cur.fi, ln: o.line || cur.ln }, o)); }
+  // Spalten des Gitters: die des Grundkörpers (dort, wo sich der Querschnitt ändert), dazu dicht im Bereich jeder Korrektur
+  // (die Korrektur ist längs X glatt, aber zwischen weit auseinanderliegenden Spalten würde sie linear abgekürzt).
+  function baseCols(D, e) {
+    const base = D.xs, add = [], x0 = D.x0, x1 = D.x1;
+    const dense = (c, rl, rr) => {
+      c = +c; if (!isFinite(c)) return;
+      rl = Math.max(0.2, +rl || 0); rr = Math.max(0.2, +rr || 0);
+      add.push(c); for (let k = 1; k <= 20; k++) { const u = k / 20; add.push(c - rl * u, c + rr * u); }
+    };
+    for (const k of BLINES) for (const q of e.out[k]) dense(q.x, q.rl, q.rr);
+    for (const f of e.fr) if (f.pts.length) dense(f.x, f.rl, f.rr);
+    if (!add.length) return base.slice();
+    add.sort((p, q) => p - q);
+    const near = x => { let lo = 0, hi = base.length - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (base[m] <= x) lo = m; else hi = m; } return Math.min(Math.abs(base[lo] - x), Math.abs(base[hi] - x)); };
+    const out = base.slice(); let last = -Infinity;
+    for (const x of add) if (x > x0 && x < x1 && x - last >= 0.05 && near(x) >= 0.05) { out.push(x); last = x; }
+    return out.sort((p, q) => p - q);
+  }
+  function buildBase() {
+    histCommit();
+    const prev = model, e = bedNorm(BED());
+    model = { base: true, FR: [], x0: 0, x1: 1, xs: 0, xe: 1 };
+    try {
+      if (!RPB()) throw new Error(T('Grundkörper: rpbase.js fehlt in dieser Ausgabe.'));
+      const st = baseStore();
+      if (!st) throw new Error(T('Das Netz des Grundkörpers fehlt (nicht im Projekt gespeichert?). In der 3D-Bearbeitung erneut übernehmen oder den Grundkörper entfernen.'));
+      const pr = RPB().prepare(st, { tol: e.tol });
+      const D = RPB().deformer(st, pr, { out: e.out, fr: e.fr, scale: e.sc });
+      model.bd = { pr, D, e, st };
+      Object.assign(model, { x0: D.x0, x1: D.x1, xs: D.x0, xe: D.x1 });
+      model.FR = e.fr.map((f, i) => ({ x: clamp(+f.x || 0, D.x0, D.x1), type: 'base', i }));
+      const XS = baseCols(D, e); model.XS = XS;
+      // Ziehen in einer 2D-Ansicht: nur Linien/Griffe neu, Netz vom letzten Stand (neu beim Loslassen) — sonst ruckelt es bei
+      // großen Netzen. bLight setzt nur die Mausbewegung beim Ziehen eines Griffs.
+      if (bLight && C('rproView') !== '3d' && prev && prev.base && prev.mesh) {
+        for (const k of ['G', 'TG', 'mesh', 'devMesh', 'devRef', 'bounds', 'vbounds', 'ntri', 'vol', 'dMax', 'kRef']) model[k] = prev[k];
+        model.light = true; return model;
+      }
+      // 2D-Ansicht: nur Linien (baseLines) und Begrenzung, kein Gitter/Netz (siehe lazyNow)
+      if (lazyNow()) {
+        const Ls = baseLines(model); let y0 = Infinity, y1 = -Infinity, w = 0;
+        for (let i = 0; i < Ls.xs.length; i++) { if (Ls.bot[i] < y0) y0 = Ls.bot[i]; if (Ls.top[i] > y1) y1 = Ls.top[i]; if (Ls.w[i] > w) w = Ls.w[i]; }
+        if (!isFinite(y0)) { y0 = 0; y1 = 1; }
+        model.bounds = model.vbounds = { mn: [D.x0, y0, -w], mx: [D.x1, y1, w] }; model.lazy = true;
+        return model;
+      }
+      const K = D.K, NB = XS.length, G = [], TG = [], DV = [];
+      for (let a = 0; a < K; a++) { G.push(new Array(NB)); TG.push(new Array(NB).fill(0)); DV.push(new Float64Array(NB)); }
+      let dMax = 0;
+      for (let b = 0; b < NB; b++) {
+        const x = XS[b], r = D.ring(x), R = r.R, B = r.base;
+        for (let a = 0; a < K; a++) {
+          G[a][b] = [x, R[2 * a], R[2 * a + 1]];
+          const dy = R[2 * a] - B[2 * a], dz = R[2 * a + 1] - B[2 * a + 1];
+          if (dy || dz) {   // Abweichung zum Original, Vorzeichen = Richtung der Außennormale (Ring oben -> unten: n = (tz, −ty))
+            const ap = Math.max(0, a - 1), an = Math.min(K - 1, a + 1), ty = B[2 * an] - B[2 * ap], tz = B[2 * an + 1] - B[2 * ap + 1], dd = Math.hypot(dy, dz);
+            DV[a][b] = (dy * tz - dz * ty < 0 ? -1 : 1) * dd; if (dd > dMax) dMax = dd;
+          }
+        }
+      }
+      const KV = kvOfGrid(G);
+      const mesh = meshFromGrid(G, { mirror: true, seam: true, tags: TG, kv: KV, capMin: 1e-12 });   // Enden 1 µm vor dem Netzende: auch winzige Deckel schließen
+      const dv = new Float32Array(mesh.kv.length); { let o = 0; for (let s = 0; s < 2; s++) for (let a = 0; a < K; a++) for (let b = 0; b < NB; b++) dv[o++] = DV[a][b]; }
+      Object.assign(model, { G, TG, mesh, bounds: meshBounds(mesh), ntri: mesh.ntri, vol: meshVolume(mesh), kRef: kRefOf(KV), dMax,
+        devMesh: Object.assign({}, mesh, { kv: dv }), devRef: Math.max(dMax, 4 * e.tol, 0.05) });
+      model.vbounds = model.bounds;
+    } catch (err) { console.error(err); model.err = err.message; }
+    return model;
+  }
+  // Halbspant des Grundkörpers [[y, z, 0], …] oben -> unten (K Punkte, gleiche Lage je Spalte)
+  function baseHalf(m, x) {
+    const D = m.bd && m.bd.D; if (!D) return [[0, 0, 0], [0, 0, 0]];
+    if (x < D.x0 - 1e-9 || x > D.x1 + 1e-9) { const b = D.box(clamp(x, D.x0, D.x1)), y = (b.top + b.bot) / 2; return [[y, 0, 0], [y, 0, 0]]; }
+    const R = D.ring(clamp(x, D.x0, D.x1)).R, K = D.K, P = new Array(K);
+    for (let k = 0; k < K; k++) P[k] = [R[2 * k], R[2 * k + 1], 0];
+    P.extra = 0; return P;
+  }
+  function baseBox(m, x) {
+    const D = m.bd && m.bd.D; if (!D) return { top: 0, bot: 0, w: 0, h: 0 };
+    const R = D.ring(clamp(x, D.x0, D.x1)).R, K = D.K; let w = 0, top = -Infinity, bot = Infinity;
+    for (let k = 0; k < K; k++) { const y = R[2 * k], z = R[2 * k + 1]; if (z > w) w = z; if (y > top) top = y; if (y < bot) bot = y; }
+    return { top, bot, w, h: top - bot };
+  }
+  // Linien für Seiten-/Draufsicht: Rumpf (mit Korrekturen) an den Gitterspalten, Original an den Spalten des Grundkörpers
+  function baseLines(m) {
+    const bd = m.bd; if (bd.lines) return bd.lines;
+    const D = bd.D, pr = bd.pr, xs = m.XS || D.xs, out = { xs: [], top: [], bot: [], w: [], yw: [], ox: [], o: { top: [], bot: [], w: [], yw: [] } };
+    for (const x of xs) { const b = D.box(x); out.xs.push(x); out.top.push(b.top); out.bot.push(b.bot); out.w.push(b.w); out.yw.push(b.yw); }
+    for (let i = 0; i < pr.xs.length; i++) { out.ox.push(pr.xs[i] * D.sx); out.o.top.push(pr.top[i] * D.sy); out.o.bot.push(pr.bot[i] * D.sy); out.o.w.push(pr.w[i] * D.sz); out.o.yw.push(pr.ywS[i] * D.sy); }
+    return (bd.lines = out);
+  }
+  // Punkt eines Rings ({R, s}) an der Umfangslage s (0 … 1), linear zwischen den Abtastpunkten -> [y, z]
+  function ringAtS(r, s, K) {
+    const S = r.s; s = clamp(+s || 0, 0, 1);
+    if (s <= S[0]) return [r.R[0], r.R[1]]; if (s >= S[K - 1]) return [r.R[2 * K - 2], r.R[2 * K - 1]];
+    let lo = 0, hi = K - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (S[m] <= s) lo = m; else hi = m; }
+    const t = S[hi] > S[lo] ? (s - S[lo]) / (S[hi] - S[lo]) : 0;
+    return [r.R[2 * lo] + (r.R[2 * hi] - r.R[2 * lo]) * t, r.R[2 * lo + 1] + (r.R[2 * hi + 1] - r.R[2 * lo + 1]) * t];
+  }
+  // Umfangslage s des Ringpunkts, der (z, y) am nächsten liegt (z beidseitig) -> { s, d (mm) }
+  function ringNearS(r, K, z, y) {
+    let best = 0, bd = Infinity; z = Math.abs(z);
+    for (let k = 0; k + 1 < K; k++) {
+      const ay = r.R[2 * k], az = r.R[2 * k + 1], by = r.R[2 * k + 2], bz = r.R[2 * k + 3], uy = by - ay, uz = bz - az, L2 = uy * uy + uz * uz;
+      const t = L2 > 1e-18 ? clamp(((y - ay) * uy + (z - az) * uz) / L2, 0, 1) : 0, d = Math.hypot(ay + uy * t - y, az + uz * t - z);
+      if (d < bd) { bd = d; best = r.s[k] + (r.s[k + 1] - r.s[k]) * t; }
+    }
+    return { s: best, d: bd };
+  }
+  const bLen = D => Math.max(1, D.x1 - D.x0);
+  // Liste nach X ordnen, Auswahl folgt dem Element; h = gezogener Griff (Index nachführen)
+  function bSortLine(line, q, h) {
+    const A = BED().out[line]; A.sort((a, b) => a.x - b.x); const k = A.indexOf(q);
+    if (h) h.k = k; bSelSet({ t: 'k', line, k });
+  }
+  function bSortFr(f, h, keepPt) {
+    const A = BED().fr; A.sort((a, b) => a.x - b.x); const i = A.indexOf(f);
+    if (h) h.i = i; const s = bSel(); bSelSet(keepPt && s.t === 'p' ? { t: 'p', i, k: s.k, fi: i } : { t: 'f', i, fi: i });
+  }
+  function bInsertKnot(line, x) {
+    const m = model, D = m && m.bd && m.bd.D, e = BED(); if (!D || !e) return false;
+    x = clamp(x, D.x0, D.x1); const L = bLen(D), q = { x: r2(x), d: r3(D.d(line, x)), rl: r1(0.1 * L), rr: r1(0.1 * L) };
+    e.out[line].push(q); bSortLine(line, q); return true;
+  }
+  function bInsertFr(x) {
+    const m = model, D = m && m.bd && m.bd.D, e = BED(); if (!D || !e) return false;
+    const L = bLen(D), f = { x: r2(clamp(x, D.x0, D.x1)), rl: r1(0.08 * L), rr: r1(0.08 * L), pts: [] };
+    e.fr.push(f); bSortFr(f); return true;
+  }
+  // Punkt am Umfang des Spants i einfügen (s), Verschiebung = bisherige an dieser Stelle (Form bleibt)
+  function bInsertPt(i, s) {
+    const e = BED(), f = e && e.fr[i]; if (!f) return false;
+    s = clamp(s, 0, 1); const v = RPB().sVal(RPB().sKnots(f.pts), s), p = { s: r3(s), dy: r3(v[0]), dz: r3(s <= 1e-3 || s >= 1 - 1e-3 ? 0 : v[1]), r: 0.12 };
+    if (s <= 1e-3) p.s = 0; else if (s >= 1 - 1e-3) p.s = 1;
+    f.pts.push(p); f.pts.sort((a, b) => a.s - b.s); bSelSet({ t: 'p', i, k: f.pts.indexOf(p), fi: i }); return true;
+  }
+  function bDelete(s) {
+    const e = BED(); if (!e || !s) return false;
+    if (s.t === 'k' && e.out[s.line] && e.out[s.line][s.k]) { e.out[s.line].splice(s.k, 1); bSelSet({ t: '' }); return true; }
+    if (s.t === 'p' && e.fr[s.i] && e.fr[s.i].pts[s.k]) { e.fr[s.i].pts.splice(s.k, 1); bSelSet({ t: 'f', i: s.i, fi: s.i }); return true; }
+    if (s.t === 'f' && e.fr[s.i]) { e.fr.splice(s.i, 1); const n = e.fr.length; S('rproBSel', { t: '', fi: n ? Math.min(s.i, n - 1) : -1 }); return true; }
+    return false;
+  }
+  // Maßstab ändern: Korrekturen wandern mit (Lage, Bereich und Beträge in mm)
+  function bScale(fx, fy, fz) {
+    const e = BED(); if (!e || !(fx > 0 && fy > 0 && fz > 0)) return;
+    bedScale(e, fx, fy, fz);
+  }
+  // Maßstab + Korrekturen eines Grundkörper-Stands (auch cfg.rproFine.bed, die Korrekturen zur Zeit der Umwandlung)
+  function bedScale(e, fx, fy, fz) {
+    if (!e || typeof e !== 'object') return;
+    const s = e.sc && typeof e.sc === 'object' ? e.sc : (e.sc = { x: 1, y: 1, z: 1 });
+    s.x = (+s.x > 0 ? +s.x : 1) * fx; s.y = (+s.y > 0 ? +s.y : 1) * fy; s.z = (+s.z > 0 ? +s.z : 1) * fz;
+    const n = (v, d) => isFinite(+v) ? +v : d;
+    for (const k of BLINES) if (e.out && Array.isArray(e.out[k])) for (const q of e.out[k]) { q.x = r2(n(q.x, 0) * fx); q.rl = r1(n(q.rl, 0) * fx); q.rr = r1(n(q.rr, 0) * fx); q.d = r3(n(q.d, 0) * (k === 'w' ? fz : fy)); }
+    if (Array.isArray(e.fr)) for (const f of e.fr) { f.x = r2(n(f.x, 0) * fx); f.rl = r1(n(f.rl, 0) * fx); f.rr = r1(n(f.rr, 0) * fx); if (Array.isArray(f.pts)) for (const p of f.pts) { p.dy = r3(n(p.dy, 0) * fy); p.dz = r3(n(p.dz, 0) * fz); } }
+  }
+  // Griffe im Grundkörper-Modus. b: 1 kennzeichnet sie (applyHandle/Auswahl verzweigen danach).
+  //  bk Umriss-Korrektur (Lage + Betrag), bkr deren Bereich (Dreiecke), bf Spantlage (Quadrat), bfr deren Bereich,
+  //  bp Spantpunkt (Spantansicht), bpr dessen Bereich längs des Umfangs
+  function baseHandles(kind) {
+    const out = [], m = model, D = m && m.bd && m.bd.D; if (!D) return out;
+    const e = m.bd.e, s = bSel(), off = xf2 ? 22 / xf2.sc : 18, cx = x => clamp(x, D.x0, D.x1);
+    if (kind === 'side' || kind === 'top') {
+      for (const ln of (kind === 'side' ? ['top', 'bot', 'yw'] : ['w'])) e.out[ln].forEach((q, k) => {
+        const x = +q.x; out.push({ b: 1, t: 'bk', line: ln, k, u: x, v: D.box(cx(x))[ln] });
+        if (s.t === 'k' && s.line === ln && s.k === k) for (const [sd, xr] of [['l', x - q.rl], ['r', x + q.rr]]) out.push({ b: 1, t: 'bkr', line: ln, k, side: sd, u: xr, v: D.box(cx(xr))[ln] });
+      });
+      e.fr.forEach((f, i) => {
+        const bx = baseBox(m, cx(+f.x)), v = kind === 'side' ? bx.bot - off : -bx.w - off;
+        out.push({ b: 1, t: 'bf', i, u: +f.x, v });
+        if ((s.t === 'f' || s.t === 'p') && s.i === i) for (const [sd, xr] of [['l', +f.x - f.rl], ['r', +f.x + f.rr]]) out.push({ b: 1, t: 'bfr', i, side: sd, u: xr, v });
+      });
+    } else if (kind === 'sec' && s.fi >= 0) {
+      const i = s.fi, f = e.fr[i], x = cx(+f.x), ro = D.ringOutline(x), rc = D.ring(x), K = D.K;
+      f.pts.forEach((p, k) => {
+        const q = ringAtS(ro, p.s, K), onAx = p.s <= 1e-6 || p.s >= 1 - 1e-6;
+        out.push({ b: 1, t: 'bp', i, k, u: Math.max(0, q[1] + (onAx ? 0 : +p.dz || 0)), v: q[0] + (+p.dy || 0) });
+        if (s.t === 'p' && s.i === i && s.k === k) for (const [sd, sv] of [['l', p.s - p.r], ['r', p.s + p.r]]) { if (sv < -1e-9 || sv > 1 + 1e-9) continue; const w = ringAtS(rc, sv, K); out.push({ b: 1, t: 'bpr', i, k, side: sd, u: w[1], v: w[0] }); }
+      });
+    }
+    return out;
+  }
+  function baseSelect(h) {
+    if (h.t === 'bk' || h.t === 'bkr') bSelSet({ t: 'k', line: h.line, k: h.k });
+    else if (h.t === 'bf' || h.t === 'bfr') bSelSet({ t: 'f', i: h.i, fi: h.i });
+    else if (h.t === 'bp' || h.t === 'bpr') bSelSet({ t: 'p', i: h.i, k: h.k, fi: h.i });
+  }
+  function baseApply(h, u, v) {
+    const D = model && model.bd && model.bd.D, e = BED(); if (!D || !e) return;
+    const L = bLen(D);
+    if (h.t === 'bk') {
+      const q = e.out[h.line][h.k]; if (!q) return;
+      const x = clamp(u, D.x0, D.x1), ref = D.ref(x)[h.line];
+      q.x = r2(x); q.d = r3((h.line === 'w' ? Math.abs(v) : v) - ref); bSortLine(h.line, q, h);
+    } else if (h.t === 'bkr') {
+      const q = e.out[h.line][h.k]; if (!q) return;
+      if (h.side === 'l') q.rl = r1(clamp(q.x - u, 1, 2 * L)); else q.rr = r1(clamp(u - q.x, 1, 2 * L));
+    } else if (h.t === 'bf') { const f = e.fr[h.i]; if (!f) return; f.x = r2(clamp(u, D.x0, D.x1)); bSortFr(f, h); }
+    else if (h.t === 'bfr') { const f = e.fr[h.i]; if (!f) return; if (h.side === 'l') f.rl = r1(clamp(f.x - u, 1, 2 * L)); else f.rr = r1(clamp(u - f.x, 1, 2 * L)); }
+    else if (h.t === 'bp') {
+      const f = e.fr[h.i], p = f && f.pts[h.k]; if (!p) return;
+      const q = ringAtS(D.ringOutline(clamp(+f.x, D.x0, D.x1)), p.s, D.K);
+      p.dy = r3(v - q[0]); if (p.s > 1e-6 && p.s < 1 - 1e-6) p.dz = r3(Math.abs(u) - q[1]);
+    } else if (h.t === 'bpr') {
+      const f = e.fr[h.i], p = f && f.pts[h.k]; if (!p) return;
+      const n = ringNearS(D.ring(clamp(+f.x, D.x0, D.x1)), D.K, u, v); p.r = r3(clamp(Math.abs(n.s - p.s), 0.005, 1));
+    }
+  }
+  // Doppelklick: Seiten-/Draufsicht auf eine Linie = Korrektur einfügen, daneben = Spantlage; Spantansicht auf die Kontur = Punkt
+  function baseDbl(kind, mx, my) {
+    const m = model, D = m && m.bd && m.bd.D; if (!D || !xf2) return false;
+    const [u, w] = xf2.inv(mx, my);
+    if (kind === 'side' || kind === 'top') {
+      const x = clamp(u, D.x0, D.x1), b = D.box(x); let best = null, bd = 9;
+      for (const ln of (kind === 'side' ? ['top', 'bot', 'yw'] : ['w'])) for (const sg of (ln === 'w' ? [1, -1] : [1])) { const p = xf2.P(x, sg * b[ln]), d = Math.abs(p.y - my); if (d < bd) { bd = d; best = ln; } }
+      if (best && u >= D.x0 - 1 && u <= D.x1 + 1) return bInsertKnot(best, x);
+      return bInsertFr(u);
+    }
+    if (kind === 'sec') {
+      const s = bSel(); if (s.fi < 0) { alert(T('Zuerst in der Seitenansicht eine Spantlage einfügen (Doppelklick neben die Umrisse).')); return false; }
+      const f = m.bd.e.fr[s.fi], n = ringNearS(D.ring(clamp(+f.x, D.x0, D.x1)), D.K, u, w);
+      if (n.d * xf2.sc > 10) return false;
+      return bInsertPt(s.fi, n.s);
+    }
+    return false;
+  }
+  function bStepFr(dir) { const e = BED(); if (!e || !e.fr.length) return; const s = bSel(), i = clamp((s.fi < 0 ? 0 : s.fi) + dir, 0, e.fr.length - 1); bSelSet({ t: 'f', i, fi: i }); }
+  function baseHalfInfo(pr, short) {
+    if (short) return T('Abweichung zum Netz höchstens') + ' ' + Math.max(pr.err, pr.errRes).toFixed(3) + ' mm' + (pr.jumps ? ' · ' + pr.jumps + ' ' + T('Formsprünge (Seitenleiste)') : '');
+    const fm = v => v < 0.1 ? v.toFixed(3) : v.toFixed(2), e = BED(), sx = e && e.sc ? +e.sc.x || 1 : 1, JA = pr.jumpAt || [];
+    const ja = JA.slice(0, 8).map(j => { const a = Math.round(j.x0 * sx), b = Math.round(j.x1 * sx); return a === b ? a : a + '–' + b; }).join(', ') + (JA.length > 8 ? ' …' : '');
+    return T('Abweichung zum Netz (ohne Korrektur) höchstens') + ' ' + fm(Math.max(pr.err, pr.errRes)) + ' mm'
+      + ' (' + T('Abtastung') + ' ' + fm(pr.errRes) + ', ' + T('zwischen den Spalten') + ' ' + fm(pr.err) + ')'
+      + (pr.edges ? ' · ' + T('an Verschneidungskanten bis') + ' ' + fm(pr.errEdge) + ' mm ' + T('auf je höchstens') + ' ' + (pr.jumpLen || 0.04).toFixed(2) + ' mm ' + T('Länge') : '')
+      + (pr.jumps ? ' · ' + T('Formsprünge bei x =') + ' ' + ja + ' (' + T('ein Teil beginnt oder endet abrupt: dort bis') + ' ' + pr.errJump.toFixed(1) + ' mm ' + T('auf je höchstens') + ' ' + (pr.jumpLen || 0.04).toFixed(2) + ' mm ' + T('Länge') + ')' : '')
+      + (pr.islands ? ' · ' + T('abgetrennte Teile ohne Verbindung zur Symmetrieebene nicht übernommen') : '')
+      + (pr.colsHit && pr.err > pr.tol ? ' · ' + T('Spaltenzahl am Anschlag (3000): Ziel nicht ganz erreicht – Genauigkeit etwas gröber wählen (z. B. 0,05 mm)') : '');
+  }
+
+  // ---------- Feinform: Netz als parametrischer Rumpf ohne Qualitätsverlust ---------------------------------------
+  // Grundform = eingepasster parametrischer Rumpf (Umrisse + wenige Spanten) und, falls vorhanden, Seitenleitwerk als freier
+  // Umriss mit Profil aus dem Netz. Feinform = Rest „Netz − Grundform“, gespeichert als Bezug: das Netz (BASES, wie der
+  // Grundkörper) und die eingepasste Grundform (cfg.rproFine.fit). Ergebnis je Querschnitt:
+  //   Rumpf:    P = E(u) + w·(M − F(u))   M = Netzpunkt, F = eingepasste Grundform, E = aktuelle (bearbeitete) Grundform,
+  //             u = Umfangslage (Bogenlänge), w = Feinform an (1) / ausgeblendet (0, weich überblendet je Bereich)
+  //   Leitwerk: Umriss + Dicke der aktuellen Grundform, ergänzt um den Rest zum Netz je Höhe η und Sehnenlage ξ
+  //             (Vorder-/Hinterkante als Verschiebung, Dicke als Differenz; mit der Tiefe skaliert)
+  // Unbearbeitet ist E = F: das Ergebnis ist exakt das Netz (Netzschnitte wie im Grundkörper). Bearbeitet wandert der Rest mit.
+  // cfg.rproFine = { id, name, bed {tol, sc, out, fr, side} (Korrekturen des Grundkörpers zum Zeitpunkt der Umwandlung),
+  //   cut {y, x0, x1, yTop} (Trennung Leitwerk/Rumpf in Netz-Koordinaten), fit {out, fr, fin}, on, finOn, hide [{x0, x1, r}], stat }
+  function fineCfg() {
+    const f = state.cfg.rproFine;
+    if (!f || typeof f !== 'object' || !f.id || !f.fit || !f.fit.out || !Array.isArray(f.fit.fr)) return null;
+    if (f.on === undefined) f.on = true; if (f.finOn === undefined) f.finOn = true;
+    if (!Array.isArray(f.hide)) f.hide = [];
+    if (!f.bed || typeof f.bed !== 'object') f.bed = {};
+    return f;
+  }
+  function fineStore() { const f = fineCfg(); return f ? BASES.get(f.id) || null : null; }
+  function fineBody(m) { return !!(m && m.fine && m.fine.bodyOn); }
+  // eingepasster Rumpfkörper aus Umrissen/Spanten (ohne Anbauten) — rechnet mit den Funktionen des Reiters, Daten kurz getauscht
+  function bodyModelOf(out, fr) {
+    const sv = { o: state.cfg.rproOut, f: state.cfg.rproFr, x: state.cfg.rproFix };
+    try {
+      state.cfg.rproOut = JSON.parse(JSON.stringify(out)); state.cfg.rproFr = JSON.parse(JSON.stringify(fr)); state.cfg.rproFix = JSON.parse(JSON.stringify(DEF.rproFix));
+      const o = outlines(), FR = formers().slice().sort((a, b) => a.x - b.x);
+      return bodyCore({ FR }, o, FR);
+    } finally { state.cfg.rproOut = sv.o; state.cfg.rproFr = sv.f; state.cfg.rproFix = sv.x; }
+  }
+  // Bezug (Netz geschnitten, Grundform, Leitwerksrest) — bleibt, solange sich Netz, Trennung und Grundform nicht ändern
+  let fineMemo = null;
+  function fineData() {
+    const f = fineCfg(); if (!f) return null;
+    if (!RPB()) return { err: T('Grundkörper: rpbase.js fehlt in dieser Ausgabe.') };
+    const st = BASES.get(f.id);
+    if (!st) return { err: T('Das Netz der Feinform fehlt (nicht im Projekt gespeichert?). Feinform entfernen oder den Rumpf erneut aus dem Netz übernehmen.') };
+    const key = f.id + '|' + JSON.stringify([f.bed, f.cut, f.fit]);
+    if (fineMemo && fineMemo.key === key && fineMemo.st === st) return fineMemo.d;
+    const bed = f.bed, pr = RPB().prepare(st, { tol: +bed.tol || 0.02, clip: f.cut || null });
+    const D = RPB().deformer(st, pr, { out: bed.out, fr: bed.fr, scale: bed.sc });
+    const d = { st, pr, D, f, fc: new Map() };
+    d.fitM = bodyModelOf(f.fit.out, f.fit.fr);
+    d.fin = null;
+    if (f.cut && f.fit.fin) { try { d.fin = finResidual(d, f); } catch (e) { console.warn('Rumpf: Feinform Leitwerk', e); } }
+    fineMemo = { key, st, d };
+    return d;
+  }
+  // je Modellaufbau: Zuordnung X (aktuelle Länge -> eingepasste Länge), Ausblendung w(x)
+  function fineSetup(m) {
+    const f = fineCfg(); if (!f || (!f.on && !f.finOn)) return null;
+    const d = fineData(); if (!d) return null; if (d.err) throw new Error(d.err);
+    const Fm = d.fitM, a0 = m.x0, a1 = m.x1, b0 = Fm.x0, b1 = Fm.x1, k = (b1 - b0) / ((a1 - a0) || 1);
+    const toF = x => b0 + (x - a0) * k, toE = x => a0 + (x - b0) / k;
+    const S5 = RPB().S5;
+    const hide = f.hide.filter(h => h && isFinite(+h.x0) && isFinite(+h.x1)).map(h => ({ x0: Math.min(+h.x0, +h.x1), x1: Math.max(+h.x0, +h.x1), r: Math.max(0, +h.r || 0) }));
+    // parametrisch bis X ab Rumpfspitze (nur Grundform), dahinter über parR weich zur Freiform (Feinform aus dem Netz)
+    const pT = +f.parTo > 0 ? a0 + +f.parTo : null, pR = Math.max(0, f.parR != null && isFinite(+f.parR) ? +f.parR : 40);
+    const w = x => {
+      let v = 0;
+      if (pT != null) { const dd = x - pT; v = dd <= 0 ? 1 : pR > 0 && dd < pR ? 1 - S5(dd / pR) : 0; }
+      for (const h of hide) { const dd = x < h.x0 ? h.x0 - x : x > h.x1 ? x - h.x1 : 0, t = dd <= 0 ? 1 : h.r > 0 && dd < h.r ? 1 - S5(dd / h.r) : 0; if (t > v) v = t; }
+      return 1 - v;
+    };
+    return { d, toF, toE, w, par: pT != null ? [pT, pT + pR] : null, bodyOn: !!f.on, fin: d.fin, finW: f.finOn && d.fin ? 1 : 0 };
+  }
+  // Polylinie [[y, z], …] mit Bogenlänge (Anteil 0 … 1) — Lage an einem Anteil
+  function arcOf(P) { const c = new Float64Array(P.length); for (let i = 1; i < P.length; i++) c[i] = c[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]); const L = c[P.length - 1] || 1; for (let i = 0; i < c.length; i++) c[i] /= L; return c; }
+  // Rumpf-Halbschnitt mit Feinform: [[y, z, 0, Abweichung zum Netz], …] oben -> unten, je Netz-Abtastpunkt einer
+  function fineBodyAt(m, x) {
+    const fz = m.fine, d = fz.d, D = d.D, Fm = d.fitM, K = D.K;
+    // Grundform an derselben Stelle wie E (unbearbeitet E = F auch an Nase/Heck), Netz dort, soweit vorhanden
+    const xF = clamp(fz.toF(x), Fm.x0, Fm.x1), xf = clamp(xF, D.x0, D.x1), w = fz.w(x), r = D.ring(xf), R = r.R, S = r.s;
+    // eingepasste Grundform an xF (je Netzspalte zwischengespeichert)
+    const fk = Math.round(xF * 1e6); let Fq = d.fc.get(fk);
+    if (!Fq) {
+      const sp = secParams(Fm, xF), pf = Math.ceil(FINE / Math.max(1, sp.nodes.length - 1));
+      const P = polyOf(sp.nodes, pf).map(q => [q[0], q[1] > 0 ? q[1] : 0]); Fq = { P, c: arcOf(P), n: sp.nodes.length, pf };
+      d.fc.set(fk, Fq); if (d.fc.size > 6000) d.fc.delete(d.fc.keys().next().value);
+    }
+    const sE = secParams(m, clamp(x, m.x0, m.x1)), same = sE.nodes.length === Fq.n;
+    const E = polyOf(sE.nodes, same ? Fq.pf : Math.ceil(FINE / Math.max(1, sE.nodes.length - 1))).map(q => [q[0], q[1] > 0 ? q[1] : 0]), cE = same ? null : arcOf(E);
+    const F = Fq.P, cF = Fq.c, nF = F.length, out = new Array(K);
+    let i = 0, j = 0;
+    for (let k = 0; k < K; k++) {
+      const s = clamp(S[k], 0, 1);
+      while (i < nF - 2 && cF[i + 1] < s) i++;
+      const t = cF[i + 1] > cF[i] ? clamp((s - cF[i]) / (cF[i + 1] - cF[i]), 0, 1) : 0;
+      const Fy = F[i][0] + (F[i + 1][0] - F[i][0]) * t, Fz = F[i][1] + (F[i + 1][1] - F[i][1]) * t;
+      let Ey, Ez;
+      if (same) { Ey = E[i][0] + (E[i + 1][0] - E[i][0]) * t; Ez = E[i][1] + (E[i + 1][1] - E[i][1]) * t; }
+      else {   // andere Knotenzahl (Spant bearbeitet): gleiche Bogenlänge
+        const sa = cF[i] + (cF[i + 1] - cF[i]) * t; while (j < E.length - 2 && cE[j + 1] < sa) j++;
+        const u = cE[j + 1] > cE[j] ? clamp((sa - cE[j]) / (cE[j + 1] - cE[j]), 0, 1) : 0;
+        Ey = E[j][0] + (E[j + 1][0] - E[j][0]) * u; Ez = E[j][1] + (E[j + 1][1] - E[j][1]) * u;
+      }
+      const My = R[2 * k], Mz = R[2 * k + 1], y = Ey + w * (My - Fy), z = Math.max(0, Ez + w * (Mz - Fz));
+      const dy = y - My, dz = z - Mz, dd = Math.hypot(dy, dz);
+      let dv = 0;
+      if (dd > 1e-9) { const ap = Math.max(0, k - 1), an = Math.min(K - 1, k + 1), ty = R[2 * an] - R[2 * ap], tz = R[2 * an + 1] - R[2 * ap + 1]; dv = (dy * tz - dz * ty < 0 ? -1 : 1) * dd; }
+      out[k] = [y, z, 0, dv];
+    }
+    out[0][1] = 0; out[K - 1][1] = 0;
+    // Leitwerk abgetrennt: oben eben (Trennfläche) — das Leitwerk setzt dort auf (finHalf)
+    const cl = d.pr.clip;
+    if (cl && xf >= cl.x0 * D.sx && xf <= cl.x1 * D.sx && Math.abs(R[0] - R[2]) < 1e-6 && R[3] > 1e-6) out.flatTop = true;
+    out.extra = 0;
+    return out;
+  }
+  // Obere Hüllkurve |z| der Züge (waagrechter Schnitt [[x, z], …]) bei x; −1 = keine
+  function zEnv(chains, x) {
+    let z = -1;
+    for (const c of chains) {
+      const P = c.pts, n = P.length, m = c.closed ? n : n - 1;
+      for (let i = 0; i < m; i++) {
+        const a = P[i], b = P[(i + 1) % n], lo = a[0] < b[0] ? a[0] : b[0], hi = a[0] < b[0] ? b[0] : a[0];
+        if (x < lo || x > hi) continue;
+        const v = hi - lo < 1e-9 ? Math.max(Math.abs(a[1]), Math.abs(b[1])) : Math.abs(a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0]));
+        if (v > z) z = v;
+      }
+    }
+    return z;
+  }
+  // Ausgleichsgerade x = c0 + c1·y durch [[y, x], …]
+  function lsqLine(P) {
+    let n = 0, sy = 0, sx = 0, syy = 0, syx = 0; for (const [y, x] of P) { n++; sy += y; sx += x; syy += y * y; syx += y * x; }
+    const den = n * syy - sy * sy, c1 = Math.abs(den) > 1e-12 ? (n * syx - sy * sx) / den : 0, c0 = n ? (sx - c1 * sy) / n : 0;
+    return y => c0 + c1 * y;
+  }
+  // waagrechter Schnitt durchs Netz in Höhe y (Netz-Koordinaten) über die Dreiecke fl -> Sehne/Dicke
+  function finRow(st, y, fl) {
+    const ch = RPB().sliceY(st, y, fl); if (!ch.length) return null;
+    let xa = Infinity, xb = -Infinity, zm = 0;
+    for (const c of ch) for (const p of c.pts) { if (p[0] < xa) xa = p[0]; if (p[0] > xb) xb = p[0]; const z = Math.abs(p[1]); if (z > zm) zm = z; }
+    return { y, xa, xb, zm, ch: xb - xa, chains: ch };
+  }
+  // Seitenleitwerk im Netz finden (Netz-Koordinaten): im hinteren Teil von oben nach unten waagrecht schneiden; die Trennung
+  // liegt am ersten Sprung von Vorderkante, Hinterkante oder Dicke (Leitwerk -> Sockel/Rumpf), sonst dort, wo Vorder- oder
+  // Hinterkante die Gerade des Leitwerks verlässt (Ausrundung). -> { cut {y, x0, x1, yTop}, rows (nur Leitwerk), yTop } | null
+  function finDetect(st) {
+    const R = RPB(), QU = R.QU, V = st.V, nV = st.nV, X0 = st.x0 / QU, X1 = st.x1 / QU, L = X1 - X0, xr = X0 + 0.55 * L;
+    let yTop = -Infinity, yLo = Infinity;
+    for (let i = 0; i < nV; i++) { if (V[3 * i] / QU < xr) continue; const y = V[3 * i + 1] / QU; if (y > yTop) yTop = y; if (y < yLo) yLo = y; }
+    if (!isFinite(yTop) || !(yTop - yLo > 5)) return null;
+    const fl = R.facesIn(st, { x0: xr, x1: X1 + 1, y0: yLo - 1, y1: yTop + 1 });
+    const rows = [];
+    for (let y = yTop - 0.25; y > Math.max(yLo, yTop - 0.5 * L); y -= 0.5) {
+      const r = finRow(st, y, fl); if (!r) { if (rows.length) break; continue; }
+      if (r.ch > 0.35 * L || r.zm > 0.45 * r.ch + 1) break;   // Rumpf erreicht (lang bzw. dick wie ein Rumpf)
+      rows.push(r);
+    }
+    if (rows.length < 20) return null;
+    const sig = (a, b) => Math.max(Math.abs(a.xa - b.xa) / 1.5, Math.abs(a.xb - b.xb) / 1.5, Math.abs(a.zm - b.zm) / 0.75);
+    const skip = Math.max(8, 0.12 * (yTop - rows[rows.length - 1].y));
+    let yc = null;
+    for (let i = 1; i < rows.length; i++) {
+      if (rows[i - 1].y > yTop - skip) continue;
+      if (sig(rows[i - 1], rows[i]) > 1) {
+        const A = rows[i - 1]; let hi = A.y, lo = rows[i].y;
+        for (let k = 0; k < 18; k++) { const md = (hi + lo) / 2, r = finRow(st, md, fl); if (r && sig(A, r) <= 0.5) hi = md; else lo = md; }
+        yc = hi + 0.2; break;
+      }
+    }
+    if (yc == null) {   // kein Sprung: Ausrundung — erste Zeile, die mehr als 1 mm neben den Geraden liegt
+      const n = rows.length, A = rows.slice(Math.floor(0.2 * n), Math.max(Math.floor(0.2 * n) + 4, Math.floor(0.5 * n)));
+      const LE = lsqLine(A.map(r => [r.y, r.xa])), TE = lsqLine(A.map(r => [r.y, r.xb]));
+      for (let i = Math.floor(0.5 * n); i < n; i++) if (Math.abs(rows[i].xa - LE(rows[i].y)) > 1 || Math.abs(rows[i].xb - TE(rows[i].y)) > 1) { yc = rows[Math.max(0, i - 1)].y; break; }
+      if (yc == null) return null;
+    }
+    const fin = rows.filter(r => r.y > yc);
+    if (fin.length < 12) return null;
+    let x0 = Infinity, x1 = -Infinity; for (const r of fin) { x0 = Math.min(x0, r.xa); x1 = Math.max(x1, r.xb); }
+    return { cut: { y: yc, x0: x0 - 2, x1: x1 + 2, yTop }, rows: fin, yTop };
+  }
+  // Leitwerk als freier Umriss (Rumpf-mm, Maßstab sc): Vorder-/Hinterkante als Geraden (Ausgleich über 15–75 % der Höhe) bis
+  // dahin, wo sie die Gerade verlassen, darüber Spline über den höchsten Punkt; Profil = gemittelte Dicke/Tiefe aus dem Netz
+  function finFitCfg(det, sc) {
+    const rows = det.rows.slice().sort((a, b) => a.y - b.y), y0 = det.cut.y, yT = det.yTop, H = yT - y0;
+    const sel = (a, b) => rows.filter(r => r.y >= y0 + a * H && r.y <= y0 + b * H);
+    const mid = sel(0.15, 0.75); if (mid.length < 4) return null;
+    const LE = lsqLine(mid.map(r => [r.y, r.xa])), TE = lsqLine(mid.map(r => [r.y, r.xb]));
+    const up = rows.filter(r => r.y >= y0 + 0.5 * H);
+    let yL = y0 + 0.5 * H, yR = yL;
+    for (const r of up) { if (Math.abs(r.xa - LE(r.y)) <= 0.3) yL = r.y; else break; }
+    for (const r of up) { if (Math.abs(r.xb - TE(r.y)) <= 0.3) yR = r.y; else break; }
+    const tp = rows[rows.length - 1], xTop = (tp.xa + tp.xb) / 2, near = y => rows.reduce((p, q) => Math.abs(q.y - y) < Math.abs(p.y - y) ? q : p);
+    const P = (x, y, t) => ({ x: r3(x * sc.x), y: r3(y * sc.y), t, r: 0, k: false });
+    // Spitze: Spline über Stützpunkte auf dem Netzumriss (vorn 40 %/80 % zwischen Geradenende und Spitze, hinten 60 %)
+    const fpts = [P(LE(y0), y0, 'line'), P(LE(yL), yL, 'spline')];
+    if (yT - yL > 2) for (const q of [0.4, 0.8]) { const r = near(yL + q * (yT - yL)); if (r.y > yL + 0.5 && r.y < yT - 0.5) fpts.push(P(r.xa, r.y, 'spline')); }
+    fpts.push(P(xTop, yT, 'spline'));
+    if (yT - yR > 2) { const r = near(yR + 0.6 * (yT - yR)); if (r.y > yR + 0.5 && r.y < yT - 0.5) fpts.push(P(r.xb, r.y, 'spline')); }
+    fpts.push(P(TE(yR), yR, 'line'), P(TE(y0), y0, 'line'));
+    // Profil: Dicke/Tiefe im Mittelbereich gemittelt (Leitwerk ohne Ruder: stumpfe Hinterkante bleibt)
+    const prow = sel(0.2, 0.7), NP = 60, us = [], tc = new Float64Array(NP + 1); let nr = 0;
+    for (let i = 0; i <= NP; i++) us.push((1 - Math.cos(Math.PI * i / NP)) / 2);
+    for (const r of prow) { const c = r.xb - r.xa; if (!(c > 1)) continue; nr++; for (let i = 0; i <= NP; i++) tc[i] += Math.max(0, zEnv(r.chains, Math.min(r.xa + us[i] * c, r.xb - 0.02))) / c; }
+    if (!nr) return null;
+    const kz = sc.z / sc.x, r5 = v => Math.round(v * 1e5) / 1e5, pu = [], pl = [];
+    for (let i = NP; i >= 0; i--) pu.push({ x: r5(us[i]), y: r5(tc[i] / nr * kz) });
+    for (let i = 1; i <= NP; i++) pl.push({ x: r5(us[i]), y: -r5(tc[i] / nr * kz) });
+    const prof = { name: T('Leitwerk (aus dem Netz)'), pts: pu.concat(pl) };
+    const d = JSON.parse(JSON.stringify(DEF.rproFin));
+    Object.assign(d, { on: true, mode: 'free', fpts, srcR: 'dat', profR: prof, srcT: 'dat', profT: JSON.parse(JSON.stringify(prof)), fil: false, fThkMax: 0,
+      y0Auto: false, y0: r3(y0 * sc.y), xLE: r2(LE(y0) * sc.x), cr: r1((TE(y0) - LE(y0)) * sc.x), h: r1(H * sc.y) });
+    d.rud = { on: false, pR: 35, pT: 35, atEnd: false, show: true };
+    return d;
+  }
+  // Rest des Leitwerks zum Netz auf einem Gitter Höhe η (NJ+1, cos-verteilt) × Sehnenlage ξ (NK+1, cos-verteilt):
+  // Vorder-/Hinterkante (dLE, dTE gegenüber dem eingepassten Umriss) und Dicke r = Netz − eingepasstes Profil
+  function finResidual(d, f) {
+    const st = d.st, R = RPB(), sx = d.D.sx, sy = d.D.sy, sz = d.D.sz, cut = f.cut;
+    const fc = JSON.parse(JSON.stringify(f.fit.fin)); fc.rud = Object.assign({ on: false, pR: 35, pT: 35, atEnd: false, show: true }, fc.rud || {}, { on: false, atEnd: false }); fc.fil = false;
+    const pr = finProf(fc.srcR, fc.thkR, fc.profR), pt = finProf(fc.srcT, fc.thkT, fc.profT); if (!pr || !pt) return null;
+    const gF = finFreeGeom(d.fitM, fc, pr, pt, 9); if (!gF) return null;
+    let yA = Infinity, yB = -Infinity, iT = 0;
+    gF.N.forEach((p, i) => { if (p[1] < yA) yA = p[1]; if (p[1] > yB) yB = p[1]; if (p[1] > gF.N[iT][1]) iT = i; });
+    const xTopF = gF.N[iT][0], H = yB - yA, Hr = cut.yTop - cut.y;
+    const fl = R.facesIn(st, { x0: cut.x0, x1: cut.x1, y0: cut.y - 0.01, y1: cut.yTop + 1 });
+    // Höhen: cos-verteilt, dann verfeinert, wo Vorder- oder Hinterkante des Netzes zwischen zwei Höhen mehr als 0,5 mm wandern
+    // (runde Spitze: der Rand läuft fast waagrecht — linear zwischen groben Höhen läge er bis 0,3 mm daneben)
+    // Höhe je Stufe = Höhe im Netz (der eingepasste Spline darf oben überschwingen — maßgebend ist das Netz)
+    const y0m = cut.y * sy, Hm = Hr * sy;
+    const lev = e => { const yS = y0m + Hm * clamp(e, 1e-6, 1 - 1e-6), row = finRow(st, cut.y + Hr * clamp(e, 1e-4, 1 - 1e-4), fl), X = finCross(gF.N, yS, 1); return { e, yS, row, a: X.length >= 2 ? X[0] : xTopF, b: X.length >= 2 ? X[X.length - 1] : xTopF }; };
+    const NJ0 = 160; let Lv = []; for (let j = 0; j <= NJ0; j++) Lv.push(lev((1 - Math.cos(Math.PI * j / NJ0)) / 2));
+    for (let pass = 0; pass < 10; pass++) {
+      const o = [Lv[0]]; let add = 0;
+      for (let i = 1; i < Lv.length; i++) {
+        const p = Lv[i - 1], q = Lv[i];
+        if (p.row && q.row && (q.e - p.e) * H > 0.01 && Lv.length + add < 900 && Math.max(Math.abs(p.row.xa - q.row.xa), Math.abs(p.row.xb - q.row.xb)) * sx > 0.5) { o.push(lev((p.e + q.e) / 2)); add++; }
+        o.push(q);
+      }
+      Lv = o; if (!add) break;
+    }
+    const NJ = Lv.length - 1, NK = 120, eta = Float64Array.from(Lv.map(l => l.e)), xi = new Float64Array(NK + 1);
+    for (let k = 0; k <= NK; k++) xi[k] = (1 - Math.cos(Math.PI * k / NK)) / 2;
+    const cF = new Float64Array(NJ + 1), dLE = new Float64Array(NJ + 1), dTE = new Float64Array(NJ + 1), r = new Float32Array((NJ + 1) * (NK + 1)), xaM = new Float64Array(NJ + 1), xbM = new Float64Array(NJ + 1);
+    let rMax = 0, eMax = 0, cMax = 0, prev = null;
+    for (let j = 0; j <= NJ; j++) {
+      const { yS, row, a, b } = Lv[j];
+      let xa, xb, ch;
+      if (row) { xa = row.xa * sx; xb = row.xb * sx; ch = row.chains; prev = { xa, xb, ch }; }
+      else if (prev) ({ xa, xb, ch } = prev); else { xa = a; xb = b; ch = []; }
+      cF[j] = b - a; dLE[j] = xa - a; dTE[j] = xb - b; xaM[j] = xa; xbM[j] = xb; cMax = Math.max(cMax, b - a, xb - xa);
+      eMax = Math.max(eMax, Math.abs(dLE[j]), Math.abs(dTE[j]));
+      for (let k = 0; k <= NK; k++) {
+        const zM = ch.length ? Math.max(0, zEnv(ch, Math.min(xa + xi[k] * (xb - xa), xb - 0.02 * sx) / sx)) * sz : 0;   // stumpfe Hinterkante: Dicke knapp davor (der Rand ist die Kante)
+        const tF = b - a > 1e-9 ? Math.max(0, finFreeT(gF, a + xi[k] * (b - a), yS)) : 0;
+        const v = zM - tF; r[j * (NK + 1) + k] = v; if (Math.abs(v) > rMax) rMax = Math.abs(v);
+      }
+    }
+    return { NJ, NK, eta, xi, cF, dLE, dTE, r, rMax, eMax, cMax, yA, H, y0m, Hm, xaM, xbM, gF };   // xaM/xbM, gF: Abweichungsanzeige (fineFinDev)
+  }
+  // Leitwerks-Umriss um den Rest ergänzen (g aus finFreeGeom, Umriss der aktuellen Grundform in g.N): je Höhe Vorder-/
+  // Hinterkante + w·s·d (s = Tiefe aktuell / eingepasst). g.N wird der ergänzte Umriss, g.N0 bleibt die Grundform.
+  function fineFinApply(g, FR, w) {
+    const N0 = g.N, NJ = FR.NJ; let yA = Infinity, yB = -Infinity, iT = 0;
+    N0.forEach((p, i) => { if (p[1] < yA) yA = p[1]; if (p[1] > yB) yB = p[1]; if (p[1] > N0[iT][1]) iT = i; });
+    // Stufe j liegt im eingepassten Umriss auf Netzhöhe y0m + Hm·η; im aktuellen Umriss auf der entsprechend gestreckten Höhe
+    const xTop = N0[iT][0], H = yB - yA, kH = H / (FR.H || H || 1), yOf = e => yA + (FR.y0m + FR.Hm * e - FR.yA) * kH;
+    const eps = 0.05 * (FR.cMax || 1), Lp = [], Rp = [], fsc = new Float64Array(NJ + 1), fL = new Float64Array(NJ + 1), fR = new Float64Array(NJ + 1);
+    for (let j = 0; j <= NJ; j++) {
+      const y = yOf(FR.eta[j]), X = finCross(N0, clamp(y, yA + 1e-6 * H, yB - 1e-6 * H), 1);
+      const a = X.length >= 2 ? X[0] : xTop, b = X.length >= 2 ? X[X.length - 1] : xTop, s = (b - a + eps) / (FR.cF[j] + eps);
+      fsc[j] = s; fL[j] = a + w * s * FR.dLE[j]; fR[j] = b + w * s * FR.dTE[j]; Lp.push([fL[j], y]); Rp.push([fR[j], y]);
+    }
+    const N = Lp.concat(Rp.reverse());
+    let xs = Infinity, xe = -Infinity; for (const p of N) { xs = Math.min(xs, p[0]); xe = Math.max(xe, p[0]); }
+    const fy0 = yOf(0), fy1 = yOf(1);
+    Object.assign(g, { N0, N, ffr: FR, ffw: w, fsc, fL, fR, fy0, fH: Math.max(1e-6, fy1 - fy0), y0: fy0, yMax: fy1, n0y: [yA, yB], xs, xe, xLE: xs, cr: xe - xs });
+  }
+  // Höhenstufe zu η (verfeinerte Stufen: suchen) -> [j0, Anteil bis j0 + 1]
+  function finLev(FR, e) {
+    let j0 = 0, jh = FR.NJ; while (jh - j0 > 1) { const md = (j0 + jh) >> 1; if (FR.eta[md] <= e) j0 = md; else jh = md; }
+    return [j0, clamp((e - FR.eta[j0]) / ((FR.eta[j0 + 1] - FR.eta[j0]) || 1), 0, 1)];
+  }
+  // Dickenrest bilinear in (Stufe, Tiefenlage u)
+  function finRv(FR, j0, tj, u) {
+    const NK = FR.NK, W = NK + 1, k0 = clamp(Math.floor(NK * Math.acos(clamp(1 - 2 * u, -1, 1)) / Math.PI), 0, NK - 1);
+    const tk = clamp((u - FR.xi[k0]) / ((FR.xi[k0 + 1] - FR.xi[k0]) || 1), 0, 1), rr = FR.r, i0 = j0 * W + k0, i1 = i0 + W;
+    return (1 - tj) * ((1 - tk) * rr[i0] + tk * rr[i0 + 1]) + tj * ((1 - tk) * rr[i1] + tk * rr[i1 + 1]);
+  }
+  // Profildicke der Grundform (Wurzel-/Spitzenprofil gemischt, Dickenkappe) bei Tiefe c, Höhe y, Tiefenlage u
+  function finTP(g, c, y, u) {
+    const s = clamp((y - g.yB) / g.h, 0, 1); let t = c * ((1 - s) * g.pr.t(u) + s * g.pt.t(u));
+    if (g.cap > 0) { const tm = c * ((1 - s) * g.tmR + s * g.tmT); if (tm > g.cap) t *= g.cap / tm; }
+    return t;
+  }
+  // Halbe Dicke mit Feinform: Profil der Grundform über die Tiefe der Grundform + w·s·Rest (bilinear in η, ξ)
+  function fineFinT(g, y, u) {
+    const FR = g.ffr, e = clamp((y - g.fy0) / g.fH, 0, 1), uu = clamp(u, 0, 1), [j0, tj] = finLev(FR, e);
+    const rv = finRv(FR, j0, tj, uu), sc = (1 - tj) * g.fsc[j0] + tj * g.fsc[j0 + 1];
+    const yb = g.n0y, X = finCross(g.N0, clamp(y, yb[0] + 1e-6 * (yb[1] - yb[0]), yb[1] - 1e-6 * (yb[1] - yb[0])), 1), cE = X.length >= 2 ? X[X.length - 1] - X[0] : 0;
+    return Math.max(0, finTP(g, cE, y, uu) + g.ffw * sc * rv);
+  }
+  // Abweichung eines Leitwerkspunkts (x, y, z) zum Netz: Abstand zum Netzpunkt derselben Höhenstufe η und Tiefenlage u
+  // (wie beim Rumpf: Punkt zu Punkt, nicht zur Fläche); + = außerhalb des Netz-Leitwerks an derselben Stelle (x, y).
+  // Ohne Bearbeitung genau 0: Netzdicke = Formel der Grundform mit der eingepassten Grundform (FR.gF) + Rest.
+  function fineFinDev(g, x, y, z) {
+    const FR = g.ffr, gF = FR && FR.gF; if (!gF || !g.fL) return 0;
+    const lr = (A, j, t) => A[j] + (A[j + 1] - A[j]) * t, yA = FR.yA, H = FR.H;
+    const zM = (e, j, t, u) => {
+      const yS = FR.y0m + FR.Hm * e, X = finCross(gF.N, clamp(yS, yA + 1e-6 * H, yA + H - 1e-6 * H), 1), c = X.length >= 2 ? X[X.length - 1] - X[0] : 0;
+      return Math.max(0, finTP(gF, c, yS, u) + finRv(FR, j, t, u));
+    };
+    const e = clamp((y - g.fy0) / g.fH, 0, 1), [j, t] = finLev(FR, e), a = lr(g.fL, j, t), b = lr(g.fR, j, t), u = b - a > 1e-9 ? clamp((x - a) / (b - a), 0, 1) : 0;
+    const xa = lr(FR.xaM, j, t), xb = lr(FR.xbM, j, t);
+    // Punkte auf einer stumpfen Kante (z unter der Dicke an dieser Stelle) auf demselben Anteil der Netzdicke vergleichen
+    const tc = fineFinT(g, y, u), f = tc > 1e-9 ? clamp(z / tc, 0, 1) : 1;
+    const d = Math.hypot(x - (xa + u * (xb - xa)), y - (FR.y0m + FR.Hm * e), z - f * zM(e, j, t, u)); if (!(d > 1e-6)) return 0;
+    const e2 = (y - FR.y0m) / FR.Hm; if (!(e2 >= 0 && e2 <= 1)) return d;
+    const [j2, t2] = finLev(FR, e2), xa2 = lr(FR.xaM, j2, t2), xb2 = lr(FR.xbM, j2, t2);
+    return x < xa2 || x > xb2 || z > zM(e2, j2, t2, clamp((x - xa2) / ((xb2 - xa2) || 1), 0, 1)) ? d : -d;
+  }
+  // Querschnitt des Netzes (mit Korrekturen) für fromMesh: wie meshStation, aber aus dem schon geschnittenen Ring
+  function ringStation(D, x) {
+    const r = D.ring(clamp(x, D.x0, D.x1)), R = r.R, K = D.K, step = Math.max(1, Math.floor(K / 200)), pts = [];
+    for (let k = 0; k < K; k += step) pts.push([R[2 * k], R[2 * k + 1]]);
+    if ((K - 1) % step) pts.push([R[2 * K - 2], R[2 * K - 1]]);
+    let w = 0, top = -Infinity, bot = Infinity;
+    for (const p of pts) { if (p[1] > w) w = p[1]; if (p[0] > top) top = p[0]; if (p[0] < bot) bot = p[0]; }
+    if (!(top - bot > 1e-6) || !(w > 1e-6)) return null;
+    return { top, top0: top, bot, w, yw: ywMid(pts), pts, fin: false, can: null, onlyFin: false, wingCut: false, moldUsed: false };
+  }
+  // Umwandeln-Dialog (beide Knöpfe beim Grundkörper): ganzer Rumpf parametrisch | vorne parametrisch bis X, dahinter Freiform
+  // (Rumpfheck, Seitenleitwerk und Übergang aus dem Netz) | überall Freiform. „Bis X“ = Grundform + Feinform mit parTo/parR
+  // (fineSetup w(x)); vorher nur nachträglich in der Gruppe „Feinform (Netz)“ einstellbar und daher nicht zu finden.
+  function convDefaultX(st, e) {
+    const last = +C('rproParX'); if (last > 0) return last;
+    const QU = RPB().QU, X0 = st.x0 / QU, L = (st.x1 - st.x0) / QU, sx = e && e.sc ? +e.sc.x || 1 : 1;
+    let det = null; try { det = finDetect(st); } catch (err) { det = null; }
+    const x = det ? det.cut.x0 - X0 - 150 : 0.6 * L;   // Vorschlag: 150 mm vor der Seitenleitwerks-Nase (Übergang bleibt Freiform)
+    return Math.max(10, Math.round(clamp(x, 0.1 * L, 0.9 * L) * sx / 10) * 10);
+  }
+  let convDlg = null;
+  function openConvert(pre) {
+    const e = BED(), st = baseStore(); if (!e || !st || !RPB() || !model || !model.base) { alert(T('Kein Grundkörper.')); return; }
+    if (convDlg) convDlg.remove();
+    const L = r1(model.x1 - model.x0), X = convDefaultX(st, e), R = +C('rproParR') >= 0 && C('rproParR') != null ? +C('rproParR') : 40;
+    const opt = (v, title, hintTxt) => '<label style="display:flex;gap:8px;align-items:flex-start;margin:8px 0;cursor:pointer"><input type="radio" name="rproConv" value="' + v + '"' + (v === pre ? ' checked' : '') + ' style="margin-top:3px">'
+      + '<span><b>' + T(title) + '</b><span style="display:block;margin-top:2px;font-size:12px;opacity:.75">' + T(hintTxt) + '</span></span></label>';
+    const num = (id, label, val, step) => '<div class="row" style="display:flex;gap:8px;align-items:center;margin:4px 0 4px 26px"><label style="flex:1">' + T(label) + '</label><input id="' + id + '" type="number" step="' + step + '" min="0" value="' + val + '" style="width:110px"></div>';
+    // Glätten (zulässige Abweichung, mm; 0 = aus) — gemerkt in rproConvSmFr/rproConvSmOut, Standard 0,3 mm
+    const smF = C('rproConvSmFr') != null && isFinite(+C('rproConvSmFr')) ? +C('rproConvSmFr') : 0.3, smO = C('rproConvSmOut') != null && isFinite(+C('rproConvSmOut')) ? +C('rproConvSmOut') : 0.3;
+    const SMO = [['0', 'aus'], ['0.1', '0,1 mm'], ['0.2', '0,2 mm'], ['0.3', '0,3 mm (empfohlen)'], ['0.5', '0,5 mm'], ['1', '1 mm'], ['2', '2 mm']];
+    const sel = (id, label, val) => '<div class="row" style="display:flex;gap:8px;align-items:center;margin:4px 0"><label style="flex:1">' + T(label) + '</label><select id="' + id + '" style="width:170px">'
+      + SMO.map(o => '<option value="' + o[0] + '"' + (Math.abs(+o[0] - val) < 1e-9 ? ' selected' : '') + '>' + T(o[1]) + '</option>').join('') + '</select></div>';
+    convDlg = document.createElement('div'); convDlg.className = 'modal-backdrop'; convDlg.id = 'rproConvDlg';
+    convDlg.innerHTML = '<div class="modal" style="width:min(620px,94vw)"><div class="head"><h2>' + T('Grundkörper umwandeln') + '</h2><div style="flex:1"></div><button class="rpc-x">✕</button></div><div class="body">'
+      + opt('par', 'Ganzer Rumpf parametrisch', 'Umrisse und Spanten als Näherung des Netzes. Danach gelten alle Werkzeuge des parametrischen Rumpfs (Anbauten, Haube, Rumpfboot). Seitenleitwerk und Übergang werden ebenfalls angenähert.')
+      + opt('front', 'Vorne parametrisch bis X, dahinter Freiform', 'Von der Rumpfspitze bis X nur die Grundform (Umrisse + Spanten, glatt, frei änderbar). Dahinter bleibt der Rumpf Freiform aus dem Netz: Rumpfheck, Übergang und Seitenleitwerk genau wie im Netz.')
+      + num('rpcX', 'Parametrisch bis X (mm ab Rumpfspitze)', X, 10) + num('rpcR', 'Übergang zur Freiform (mm)', R, 5)
+      + opt('fine', 'Überall Freiform (Grundform + Feinform)', 'Unbearbeitet ist der Rumpf genau das Netz. Änderungen an Umrissen, Spanten und Leitwerk nehmen die Feinform mit.')
+      + '<div style="margin:14px 0 2px;font-weight:600">' + T('Netzfehler nicht übernehmen (glätten)') + '</div>'
+      + '<div style="font-size:12px;opacity:.75;margin-bottom:4px">' + T('Spanten und Umrisse werden krümmungsstetig eingepasst. Wellen, Facetten und Stufen des Netzes, die kleiner sind als die zulässige Abweichung, fallen weg. Eine Krümmungsumkehr bleibt nur, wo die Form sie braucht (sie macht mehr aus als die Abweichung). Im Freiform-Teil bleibt der Rumpf genau das Netz.') + '</div>'
+      + sel('rpcSF', 'Spanten glätten: zulässige Abweichung', smF) + sel('rpcSO', 'Umrisse (Seiten-/Draufsicht) glätten: zulässige Abweichung', smO)
+      + '<div style="margin-top:8px;font-size:12px;opacity:.75">' + T('Rumpflänge') + ' ' + L + ' mm. ' + T('Grenze und Übergang lassen sich danach in der Gruppe „Feinform (Netz)“ ändern (0 = überall Freiform). Strg+Z geht zurück.') + '</div>'
+      + '</div><div class="foot" style="display:flex;gap:8px;justify-content:flex-end"><button class="rpc-c">' + T('Abbrechen') + '</button><button class="rpc-ok primary">' + T('Umwandeln') + '</button></div></div>';
+    document.body.appendChild(convDlg);
+    const dlg = convDlg, close = () => { dlg.classList.remove('open'); dlg.remove(); if (convDlg === dlg) convDlg = null; };
+    dlg.querySelector('.rpc-x').onclick = close; dlg.querySelector('.rpc-c').onclick = close;
+    dlg.addEventListener('mousedown', ev => { if (ev.target === dlg) close(); });
+    const ix = dlg.querySelector('#rpcX'), ir = dlg.querySelector('#rpcR'), mode = () => (dlg.querySelector('input[name=rproConv]:checked') || {}).value;
+    const sync = () => { const on = mode() === 'front'; ix.disabled = ir.disabled = !on; };
+    dlg.querySelectorAll('input[name=rproConv]').forEach(r => { r.onchange = sync; });
+    for (const i of [ix, ir]) i.onfocus = () => { const r = dlg.querySelector('input[value=front]'); if (r && !r.checked) { r.checked = true; sync(); } };
+    sync();
+    dlg.querySelector('.rpc-ok').onclick = () => {
+      const m = mode(), sf = Math.max(0, +dlg.querySelector('#rpcSF').value || 0), so = Math.max(0, +dlg.querySelector('#rpcSO').value || 0), sm = { smFr: sf, smOut: so };
+      S('rproConvSmFr', sf); S('rproConvSmOut', so);
+      if (m === 'front') {
+        const x = parseFloat(String(ix.value).replace(',', '.')), r = parseFloat(String(ir.value).replace(',', '.'));
+        if (!(x > 0)) { alert(T('Bitte X größer 0 eingeben.')); return; }
+        if (x >= L) { alert(T('X liegt hinter dem Rumpfende') + ' (' + L + ' mm).'); return; }
+        S('rproParX', x); S('rproParR', isFinite(r) && r >= 0 ? r : 40);
+        close(); baseToFine(Object.assign({ direct: true, parTo: x, parR: isFinite(r) && r >= 0 ? r : 40 }, sm));
+      } else if (m === 'fine') { close(); baseToFine(Object.assign({ direct: true }, sm)); }
+      else if (m === 'par') { close(); baseToParam(Object.assign({ direct: true }, sm)); }
+    };
+    dlg.classList.add('open');
+    setTimeout(() => { (mode() === 'front' ? ix : dlg.querySelector('.rpc-ok')).focus(); }, 0);
+  }
+  // Abschlussmeldung: Glätten (fromMesh-Bericht smFr/smOut/outDev)
+  function smoothTxt(rep) {
+    if (!rep || !(rep.smFr > 0 || rep.smOut > 0)) return '';
+    const mm = v => (v > 0 ? String(v).replace('.', window.I18N && I18N.getLang() === 'en' ? '.' : ',') + ' mm' : T('aus'));
+    const od = rep.outDev ? Math.max(0, ...Object.values(rep.outDev)) : 0;
+    return '\n' + T('Geglättet (Netzfehler nicht übernommen): Spanten') + ' ' + mm(rep.smFr) + ', ' + T('Umrisse') + ' ' + mm(rep.smOut)
+      + (rep.smOut > 0 ? ' · ' + T('Umrisse weichen höchstens') + ' ' + od.toFixed(2) + ' mm ' + T('von den Messwerten des Netzes ab.') : '');
+  }
+  // Grundkörper -> Grundform (parametrisch) + Feinform. Leitwerk wird erkannt, abgetrennt und als freier Umriss eingepasst.
+  // opt.direct: aus dem Umwandeln-Dialog (keine Rückfrage); opt.parTo/parR: parametrisch bis X, Übergang
+  function baseToFine(opt) {
+    opt = opt && opt.direct ? opt : null;
+    const e = BED(), st = baseStore(); if (!e || !st || !RPB()) { alert(T('Kein Grundkörper.')); return; }
+    if (!opt && !confirm(T('In einen parametrischen Rumpf mit Feinform umwandeln? Umrisse und Spanten (und ein Seitenleitwerk, falls im Netz erkannt) werden eingepasst; der Rest zum Netz bleibt als Feinform erhalten — unbearbeitet ist der Rumpf genau das Netz. Strg+Z geht zurück.'))) return;
+    const keys = ['rproBaseEd', 'rproFine', 'rproOut', 'rproFr', 'rproFin', 'rproFix', 'rproSel', 'rproPt', 'rproBSel'], keep = {};
+    for (const k of keys) keep[k] = state.cfg[k] === undefined ? undefined : JSON.parse(JSON.stringify(state.cfg[k]));
+    const t0 = performance.now();
+    let rep = null, det = null, finCfg = null;
+    hist.mute = true;
+    try {
+      bedNorm(e);
+      det = finDetect(st);
+      const cut = det ? det.cut : null;
+      const pr = RPB().prepare(st, { tol: e.tol || 0.02, clip: cut });
+      const D = RPB().deformer(st, pr, { out: e.out, fr: e.fr, scale: e.sc });
+      const bed = JSON.parse(JSON.stringify({ tol: e.tol, sc: e.sc, out: e.out, fr: e.fr, side: e.side || 1 }));
+      state.cfg.rproBaseEd = null; state.cfg.rproFine = null; state.cfg.rproBSel = null; FN().on = false; fineMemo = null;
+      // Mit Glättung enger: Spanten, bis der Rumpf überall ~1,3·Glätten-Toleranz am Netz liegt, höchstens 36 (Libelle: 36
+      // Spanten, davon 3 an der Nase; zwischen den Spanten ≤ 0,36 mm, vorher 0,75; 2026-12-10)
+      const smB = opt ? +opt.smFr || 0 : 0;
+      rep = fromMesh(null, { station: x => ringStation(D, x), lenX: D.x1 + 0.05, nFr: smB > 0 ? 36 : 20, frTol: smB > 0 ? Math.max(0.3, 1.3 * smB) : 1, tol: 0.3, nodes: 12, fin: false, wing: false, canopy: false, outMax: 60,
+        smFr: opt ? +opt.smFr || 0 : 0, smOut: opt ? +opt.smOut || 0 : 0, parTo: opt ? +opt.parTo || 0 : 0, parR: opt ? +opt.parR || 0 : 0 });
+      if (det) finCfg = finFitCfg(det, e.sc);
+      if (finCfg) state.cfg.rproFin = JSON.parse(JSON.stringify(finCfg));
+      state.cfg.rproFine = { id: st.id, name: e.name || st.name || '', bed, cut: finCfg ? cut : null,
+        fit: { out: JSON.parse(JSON.stringify(state.cfg.rproOut)), fr: JSON.parse(JSON.stringify(state.cfg.rproFr)), fin: finCfg ? JSON.parse(JSON.stringify(finCfg)) : null },
+        on: true, finOn: true, hide: [], stat: { dev: rep.dev, nFr: rep.nFr } };
+      if (opt && +opt.parTo > 0) { state.cfg.rproFine.parTo = +opt.parTo; state.cfg.rproFine.parR = Math.max(0, +opt.parR || 0); }
+      baseKeep(st);
+    } catch (err) {
+      for (const k of keys) { if (keep[k] === undefined) delete state.cfg[k]; else state.cfg[k] = keep[k]; }
+      hist.mute = false; fineMemo = null; build(); buildSidebar(); draw();
+      console.error(err); alert(T('Umwandlung fehlgeschlagen: ') + T(err && err.message || String(err))); return;
+    }
+    hist.mute = false; hist.touched = true;
+    S('rproAna', 'dev'); fullBuild(); buildSidebar(); draw();   // voll (auch aus der 2D-Ansicht): die Meldung nennt dMax des Netzes
+    const dt = (performance.now() - t0) / 1000, fz = model && model.fine, fr = fz && fz.fin;
+    setTimeout(() => alert(T('Umgewandelt in') + ' ' + dt.toFixed(1) + ' s: ' + T('Grundform') + ' ' + rep.nFr + ' ' + T('Spanten') + ', ' + T('größte Abweichung Grundform') + ' ' + rep.dev.toFixed(1) + ' mm'
+      + (fr ? ' · ' + T('Seitenleitwerk erkannt (Trennung bei Y') + ' ' + (det.cut.y * e.sc.y).toFixed(1) + ' mm), ' + T('Rest Umriss') + ' ' + fr.eMax.toFixed(2) + ' mm, ' + T('Dicke') + ' ' + fr.rMax.toFixed(2) + ' mm' : ' · ' + T('kein Seitenleitwerk erkannt'))
+      + smoothTxt(rep) + '\n' + (opt && +opt.parTo > 0
+        ? T('Parametrisch bis X =') + ' ' + r1(+opt.parTo) + ' mm ' + T('ab Rumpfspitze: nur Grundform, Abweichung zum Netz dort bis') + ' ' + (model && model.dMax != null ? model.dMax.toFixed(2) : '?') + ' mm. ' + T('Dahinter nach') + ' ' + r1(+opt.parR || 0) + ' mm ' + T('Übergang Freiform, genau wie das Netz.') + ' ' + T('Grenze und Übergang: Gruppe „Feinform (Netz)“.')
+        : T('Mit Feinform ist der Rumpf genau das Netz (Abweichung höchstens') + ' ' + (model && model.dMax != null ? model.dMax.toFixed(3) : '?') + ' mm). ' + T('Änderungen an Umrissen, Spanten und Leitwerk nehmen die Feinform mit.'))), 50);
+  }
+  // Feinform verlassen: zurück zum Grundkörper (Netz 1:1 mit den damaligen Korrekturen)
+  function fineToBase() {
+    const f = fineCfg(); if (!f) return;
+    if (!fineStore()) { alert(T('Das Netz der Feinform fehlt.')); return; }
+    const b = f.bed || {};
+    state.cfg.rproBaseEd = bedNorm({ id: f.id, name: f.name || '', side: b.side || 1, tol: +b.tol || 0.02, sc: JSON.parse(JSON.stringify(b.sc || { x: 1, y: 1, z: 1 })), out: JSON.parse(JSON.stringify(b.out || {})), fr: JSON.parse(JSON.stringify(b.fr || [])) });
+    state.cfg.rproFine = null; S('rproBSel', null); fineMemo = null; hist.touched = true;
   }
 
   // ---------- Dreiecksnetz -------------------------------------------------------------
@@ -4833,7 +6320,7 @@
         const c = [0, 0, 0]; for (const q of ring) { c[0] += q[0]; c[1] += q[1]; c[2] += q[2]; } c[0] /= n; c[1] /= n; c[2] /= n;
         let ax = 0, ay = 0, az = 0;
         for (let i = 0; i < n; i++) { const p = ring[i], q = ring[(i + 1) % n], e1 = [p[0] - c[0], p[1] - c[1], p[2] - c[2]], e2 = [q[0] - c[0], q[1] - c[1], q[2] - c[2]]; ax += e1[1] * e2[2] - e1[2] * e2[1]; ay += e1[2] * e2[0] - e1[0] * e2[2]; az += e1[0] * e2[1] - e1[1] * e2[0]; }
-        const A = Math.hypot(ax, ay, az); if (A < 1e-3) continue;
+        const A = Math.hypot(ax, ay, az); if (A < (opt.capMin != null ? opt.capMin : 1e-3)) continue;
         const flip = (ax * dir[0] + ay * dir[1] + az * dir[2]) < 0, nn = flip ? [-ax / A, -ay / A, -az / A] : [ax / A, ay / A, az / A];
         const base = pos.length / 3, tg = TG ? TG[0][b] : tagAll;
         pos.push(c[0], c[1], c[2]); nrm.push(nn[0], nn[1], nn[2]); tag.push(tg); kvs.push(0); cvs.push(-1);
@@ -4900,7 +6387,7 @@
     else if (App.anchorDownload) App.anchorDownload(name, data, mime);
   }
   function exportStl() {
-    if (!model || !model.mesh) build(); if (!model || !model.mesh) return;
+    needMesh(); if (!model || !model.mesh) return;
     let v = model.mesh.v;
     if (C('rproUp') === 'z') { const o = new Float32Array(v.length); for (let i = 0; i < v.length; i += 3) { o[i] = v[i]; o[i + 1] = -v[i + 2]; o[i + 2] = v[i + 1]; } v = o; }
     const mn = [Infinity, Infinity, Infinity]; for (let i = 0; i < v.length; i += 3) for (let k = 0; k < 3; k++) mn[k] = Math.min(mn[k], v[i + k]);
@@ -4917,13 +6404,13 @@
     return L.join('\n');
   }
   function exportSectionDxf() {
-    if (!model || !model.mesh) build(); if (!model || !model.mesh) return;
+    needMesh(); if (!model || !model.mesh) return;
     const x = +C('rproCutX') || 0, loops = sectionAt(x).filter(L => loopArea(L) > 1e-6).map(L => L.map(q => [q[2], q[1]]));
     if (!loops.length) { alert(T('Schnittebene trifft den Rumpf nicht.')); return; }
     saveFile(projBase() + '_spant_x' + Math.round(x) + '.dxf', dxfText(loops), 'application/dxf', 'svDxf');
   }
   function exportAllSectionsDxf() {
-    if (!model || !model.mesh) build(); if (!model || !model.mesh) return;
+    needMesh(); if (!model || !model.mesh) return;
     const all = [];
     let off = 0;
     for (const s of model.FR) {
@@ -5358,7 +6845,7 @@
     };
   }
   function exportFrameStl() {
-    if (!model || !model.mesh) build(); const fg = frameGeo();
+    needMesh(); const fg = frameGeo();
     if (!fg || !fg.v) { alert(fg && fg.err ? fg.err : T('Haubenrahmen ist nicht eingeschaltet.')); return; }
     let v = fg.v;
     if (C('rproUp') === 'z') { const o = new Float32Array(v.length); for (let i = 0; i < v.length; i += 3) { o[i] = v[i]; o[i + 1] = -v[i + 2]; o[i + 2] = v[i + 1]; } v = o; }
@@ -5418,7 +6905,7 @@
     return out;
   }
   function exportMold() {
-    if (!model || !model.mesh) build(); if (!model || !model.mesh) return;
+    needMesh(); if (!model || !model.mesh) return;
     const mc = C('rproMold');
     const part = moldPart(), sk = part === 'fus' ? sicke() : null, Gp = part === 'all' ? model.G : sk ? model.G : partGrid(part);
     if (!Gp) { alert(T('Die Kabinenhaube ist leer — Ausschnitt prüfen.')); return; }
@@ -5674,11 +7161,13 @@
     return [0.06, 0.07, 0.09];
   }
   // Canvas-2D-Rückfall: Dreiecke tiefensortiert (Maler-Algorithmus), Farbe nach Herkunft.
-  function drawShaded(mesh, cut) {
-    const faces = [], v = mesh.v, ft = mesh.ft, hideKh = !!C('rproKhHide'), cols = [0, 1, 2, 3, 4, 5].map(k => hexRGB(colOf(k)).map(c => Math.round(c * 255))).concat([[18, 18, 20], hexRGB(frCol()).map(c => Math.round(c * 255))]);
+  function drawShaded(mesh, cut, acc, alpha) {
+    const faces = acc || [], v = mesh.v, ft = mesh.ft, hideKh = !!C('rproKhHide'), cols = [0, 1, 2, 3, 4, 5].map(k => hexRGB(colOf(k)).map(c => Math.round(c * 255))).concat([[18, 18, 20], hexRGB(frCol()).map(c => Math.round(c * 255))]);
+    // Antrieb & Akkus: Farbe je Teil, rot/orange getönt, wenn es anstößt bzw. eng sitzt
+    const dc = mesh.drv || mesh.shell ? (() => { const c = hexRGB(mesh.col || '#a0a8b4').map(x => x * 255), t = mesh.st === 'hit' ? [255, 70, 60] : mesh.st === 'tight' ? [255, 170, 40] : null; return t ? c.map((x, k) => Math.round(x * 0.4 + t[k] * 0.6)) : c.map(x => Math.round(x)); })() : null;
     for (let i = 0, t = 0; i < v.length; i += 9, t++) {
       if (hideKh && ft && ft[t] === 4) continue;
-      if (cut && cut.rm * (cut.n[0] * (v[i] + v[i + 3] + v[i + 6]) / 3 + cut.n[1] * (v[i + 1] + v[i + 4] + v[i + 7]) / 3 + cut.n[2] * (v[i + 2] + v[i + 5] + v[i + 8]) / 3 - cut.d) > 0) continue;
+      if (cut && !mesh.drv && cut.rm * (cut.n[0] * (v[i] + v[i + 3] + v[i + 6]) / 3 + cut.n[1] * (v[i + 1] + v[i + 4] + v[i + 7]) / 3 + cut.n[2] * (v[i + 2] + v[i + 5] + v[i + 8]) / 3 - cut.d) > 0) continue;
       const ux = v[i + 3] - v[i], uy = v[i + 4] - v[i + 1], uz = v[i + 5] - v[i + 2];
       const vx = v[i + 6] - v[i], vy = v[i + 7] - v[i + 1], vz = v[i + 8] - v[i + 2];
       let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
@@ -5686,14 +7175,20 @@
       let nc = rot([nx, ny, nz]); if (nc[2] < 0) nc = [-nc[0], -nc[1], -nc[2]];
       const lam = Math.max(0, nc[0] * LIGHT[0] + nc[1] * LIGHT[1] + nc[2] * LIGHT[2]);
       const p0 = scr(v[i], v[i + 1], v[i + 2]), p1 = scr(v[i + 3], v[i + 4], v[i + 5]), p2 = scr(v[i + 6], v[i + 7], v[i + 8]);
-      faces.push({ p: [p0, p1, p2], d: (p0.d + p1.d + p2.d) / 3, l: 0.3 + 0.7 * lam, c: cols[ft ? ft[t] : 0] || cols[0] });
+      faces.push({ p: [p0, p1, p2], d: (p0.d + p1.d + p2.d) / 3, l: 0.3 + 0.7 * lam, c: dc || cols[ft ? ft[t] : 0] || cols[0], a: alpha || 1 });
     }
+    if (!acc) drawFaces(faces);
+  }
+  // Dreiecke hinten zuerst malen; f.a < 1 = durchsichtig (Rumpf beim Blick auf Antrieb/Akkus)
+  function drawFaces(faces) {
     faces.sort((a, b) => a.d - b.d);   // hinten (kleines d) zuerst
     ctx.lineJoin = 'round'; ctx.lineWidth = 1;
     for (const f of faces) {
+      ctx.globalAlpha = f.a || 1;
       ctx.beginPath(); f.p.forEach((q, i) => i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y)); ctx.closePath();
       ctx.fillStyle = ctx.strokeStyle = (window.DrawTheme ? DrawTheme.raw('rgb(' + Math.min(255, Math.round(f.c[0] * f.l)) + ',' + Math.min(255, Math.round(f.c[1] * f.l)) + ',' + Math.min(255, Math.round(f.c[2] * f.l)) + ')') : 'rgb(' + Math.min(255, Math.round(f.c[0] * f.l)) + ',' + Math.min(255, Math.round(f.c[1] * f.l)) + ',' + Math.min(255, Math.round(f.c[2] * f.l)) + ')'); ctx.fill(); ctx.stroke();
     }
+    ctx.globalAlpha = 1;
   }
   /* WebGL2-Darstellung (wie im Formenbau): eigene Canvas hinter der 2D-Canvas; die 2D-Canvas wird im
    * 3D-Modus durchsichtig und trägt nur Stationskurven/Achsen. Glatte Normalen kommen aus dem Gitter
@@ -5727,7 +7222,7 @@
         in vec3 vCam; in vec3 vNrm; flat in int vTag; in float vK; in float vC;
         uniform vec3 uColKh; uniform int uKhHide; uniform float uSkW; uniform float uSkN;
         uniform vec3 uCol[5]; uniform vec3 uColFr; uniform vec3 uLight; uniform vec3 uHalf; uniform int uSmooth; uniform int uSpec; uniform int uWire; uniform vec3 uBg;
-        uniform int uAna; uniform float uKs;
+        uniform int uAna; uniform float uKs; uniform vec3 uColX; uniform float uAlpha;
         in vec3 vW; uniform vec4 uClip; uniform int uClipOn; uniform int uCap;
         out vec4 o;
         void main(){
@@ -5736,6 +7231,10 @@
           vec3 col = uCol[vTag < 1 ? 0 : (vTag == 1 ? 1 : (vTag == 2 ? 2 : (vTag == 5 ? 4 : 3)))];
           if (vTag == 6) col = vec3(0.07, 0.07, 0.08);   // Steckungsbohrung (Markierung)
           if (vTag == 7) col = uColFr;                   // Haubenrahmen
+          if (vTag == 8) {   // Antrieb & Akkus: Farbe je Teil (uColX), vC = Prüfstatus (1 stößt an, 0,5 eng)
+            col = uColX;
+            if (vC > 0.75) col = mix(col, vec3(1.0, 0.22, 0.16), 0.8); else if (vC > 0.25) col = mix(col, vec3(1.0, 0.66, 0.12), 0.65);
+          }
           if (vTag < 1) {   // Kabinenhaube: eigene Farbe, Trennfuge als dunkle Linie
             float e = max(fwidth(vC), 1.0e-4);
             if (uKhHide == 1) {   // Haube ausgeblendet: Ausschnitt offen, davor die Sicke als abgesetzter Rand
@@ -5757,23 +7256,23 @@
           if (uSmooth == 1 && dot(n, nf) < 0.0) n = -n;
           if (n.z < 0.0) n = -n;
           float lam = max(0.0, dot(n, uLight));
-          if (uAna == 1) {   // Längskrümmung: rot = nach außen gewölbt, blau = hohl, weiß = gerade
+          if (uAna == 1 && vTag != 8) {   // Längskrümmung: rot = nach außen gewölbt, blau = hohl, weiß = gerade
             float t = clamp(vK * uKs, -1.0, 1.0);
             col = t >= 0.0 ? mix(vec3(0.92), vec3(0.85, 0.15, 0.12), t) : mix(vec3(0.92), vec3(0.12, 0.35, 0.95), -t);
-          } else if (uAna == 2) {   // Zebra: Reflexion waagrechter Lichtstreifen
+          } else if (uAna == 2 && vTag != 8) {   // Zebra: Reflexion waagrechter Lichtstreifen
             vec3 r = reflect(vec3(0.0, 0.0, 1.0), n);
             float st = step(0.5, fract(r.y * 3.0 + 0.5));
-            o = vec4(vec3(0.08 + 0.84 * st) * (0.75 + 0.25 * lam), 1.0); return;
+            o = vec4(vec3(0.08 + 0.84 * st) * (0.75 + 0.25 * lam), uAlpha); return;
           }
           vec3 rgb = col * (0.30 + 0.70*lam);
           if (uSpec == 1) { float sp = max(0.0, dot(n, uHalf)); sp = pow(sp, 28.0); rgb += sp * 0.28; }
-          o = vec4(min(rgb, vec3(1.0)), 1.0);
+          o = vec4(min(rgb, vec3(1.0)), uAlpha);
         }`;
       const sh = (t, s) => { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x)); return x; };
       glP = gl.createProgram(); gl.attachShader(glP, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(glP, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(glP);
       if (!gl.getProgramParameter(glP, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(glP));
       glL = {};
-      for (const u of ['uCenter', 'uYaw', 'uPitch', 'uProj', 'uZScale', 'uCol', 'uLight', 'uHalf', 'uSmooth', 'uSpec', 'uWire', 'uBg', 'uAna', 'uKs', 'uColKh', 'uColFr', 'uKhHide', 'uSkW', 'uSkN', 'uClip', 'uClipOn', 'uCap']) glL[u] = gl.getUniformLocation(glP, u);
+      for (const u of ['uCenter', 'uYaw', 'uPitch', 'uProj', 'uZScale', 'uCol', 'uLight', 'uHalf', 'uSmooth', 'uSpec', 'uWire', 'uBg', 'uAna', 'uKs', 'uColKh', 'uColFr', 'uKhHide', 'uSkW', 'uSkN', 'uClip', 'uClipOn', 'uCap', 'uColX', 'uAlpha']) glL[u] = gl.getUniformLocation(glP, u);
       glL.aPos = gl.getAttribLocation(glP, 'aPos'); glL.aNrm = gl.getAttribLocation(glP, 'aNrm'); glL.aTag = gl.getAttribLocation(glP, 'aTag'); glL.aK = gl.getAttribLocation(glP, 'aK'); glL.aC = gl.getAttribLocation(glP, 'aC');
       glVao = gl.createVertexArray();
       glc.addEventListener('webglcontextlost', e => { e.preventDefault(); gl = null; glBufs.clear(); glQuad = null; }, false);
@@ -5797,7 +7296,7 @@
     const lbo = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, lbo); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.lines, gl.STATIC_DRAW);
     b = { vbo, ibo, lbo, n: mesh.idx.length, nl: mesh.lines.length, used: true }; glBufs.set(mesh, b); return b;
   }
-  function glDraw(meshes, cut) {
+  function glDraw(meshes, cut, xr) {
     glFit();
     const bg = cssRGB(col('--bg', '#0f1216')), mode = renderMode();
     gl.viewport(0, 0, glc.width, glc.height);
@@ -5816,26 +7315,37 @@
     gl.uniform3fv(glL.uColKh, new Float32Array(hexRGB(colOf(4)))); gl.uniform3fv(glL.uColFr, new Float32Array(hexRGB(frCol()))); gl.uniform1i(glL.uKhHide, C('rproKhHide') ? 1 : 0);
     { const sk = sicke(); gl.uniform1f(glL.uSkW, sk ? sk.w : 0); gl.uniform1f(glL.uSkN, sk ? sk.n : 0); }
     gl.uniform1i(glL.uSmooth, mode === 'fine' ? 1 : 0); gl.uniform1i(glL.uSpec, mode === 'fine' ? 1 : 0);
-    gl.uniform1i(glL.uCap, 0); gl.uniform1i(glL.uClipOn, cut ? 1 : 0);
+    gl.uniform1i(glL.uCap, 0); gl.uniform1i(glL.uClipOn, cut ? 1 : 0); gl.uniform1f(glL.uAlpha, 1); gl.uniform3f(glL.uColX, 0.7, 0.72, 0.76);
     if (cut) gl.uniform4f(glL.uClip, cut.rm * cut.n[0], cut.rm * cut.n[1], cut.rm * cut.n[2], cut.rm * cut.d);
     const bind = b => {
       gl.bindBuffer(gl.ARRAY_BUFFER, b.vbo); gl.enableVertexAttribArray(glL.aPos); gl.vertexAttribPointer(glL.aPos, 3, gl.FLOAT, false, 36, 0); gl.enableVertexAttribArray(glL.aNrm); gl.vertexAttribPointer(glL.aNrm, 3, gl.FLOAT, false, 36, 12); gl.enableVertexAttribArray(glL.aTag); gl.vertexAttribPointer(glL.aTag, 1, gl.FLOAT, false, 36, 24);
       if (glL.aK >= 0) { gl.enableVertexAttribArray(glL.aK); gl.vertexAttribPointer(glL.aK, 1, gl.FLOAT, false, 36, 28); }
       if (glL.aC >= 0) { gl.enableVertexAttribArray(glL.aC); gl.vertexAttribPointer(glL.aC, 1, gl.FLOAT, false, 36, 32); }
     };
-    const ana = C('rproAna'); gl.uniform1i(glL.uAna, mode === 'wire' ? 0 : ana === 'curv' ? 1 : ana === 'zebra' ? 2 : 0); gl.uniform1f(glL.uKs, 1 / ((model && model.kRef) || 1e-3));
+    const ana = C('rproAna'), dev = ana === 'dev' && model && (model.base || model.fine) && !!model.devMesh;   // Abweichung zum Original: gleiche Farbskala wie die Krümmung (devMesh trägt sie)
+    gl.uniform1i(glL.uAna, mode === 'wire' ? 0 : ana === 'curv' || dev ? 1 : ana === 'zebra' ? 2 : 0); gl.uniform1f(glL.uKs, 1 / ((model && (dev ? model.devRef : model.kRef)) || 1e-3));
     const bufs = meshes.map(glMesh);
+    // Antrieb & Akkus (Tag 8): Farbe je Netz, nie aufgeschnitten. xr = Rumpf durchsichtig: Teile zuerst deckend, danach die Hülle überblendet.
+    // Druckteile (shell, 3D-Druck auseinandergezogen): Farbe je Teil, werden aber wie der Rumpf aufgeschnitten.
+    const pre = i => { const ms = meshes[i]; if (!ms.drv && !ms.shell) return; gl.uniform3fv(glL.uColX, new Float32Array(hexRGB(ms.col || '#a0a8b4'))); if (cut && ms.drv) gl.uniform1i(glL.uClipOn, 0); };
+    const post = i => { if (cut && meshes[i].drv) gl.uniform1i(glL.uClipOn, 1); };
+    const tri = (i, only) => { if (only && !only(meshes[i])) return; pre(i); const b = bufs[i]; bind(b); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b.ibo); gl.drawElements(gl.TRIANGLES, b.n, gl.UNSIGNED_INT, 0); post(i); };
     if (mode === 'wire') {
       gl.uniform1i(glL.uWire, 2); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 2);
-      for (const b of bufs) { bind(b); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b.ibo); gl.drawElements(gl.TRIANGLES, b.n, gl.UNSIGNED_INT, 0); }
+      bufs.forEach((b, i) => tri(i, xr ? ms => ms.drv : null));   // durchsichtig: nur die Teile verdecken Kanten
       // Treiberfalle (ANGLE/D3D, Kantenglättung): Linien direkt nach Dreiecken im selben Bild gehen ab dem zweiten
       // Bild verloren (Zoomen/Drehen -> leeres Drahtgitter). Ein 1-Pixel-Lesen synchronisiert; flush/finish genügen nicht.
       gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, SYNC_PX);
       gl.disable(gl.POLYGON_OFFSET_FILL); gl.uniform1i(glL.uWire, 1);
-      for (const b of bufs) { bind(b); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b.lbo); gl.drawElements(gl.LINES, b.nl, gl.UNSIGNED_INT, 0); }
+      bufs.forEach((b, i) => { pre(i); bind(b); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b.lbo); gl.drawElements(gl.LINES, b.nl, gl.UNSIGNED_INT, 0); post(i); });
     } else {
       gl.uniform1i(glL.uWire, 0);
-      for (const b of bufs) { bind(b); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b.ibo); gl.drawElements(gl.TRIANGLES, b.n, gl.UNSIGNED_INT, 0); }
+      if (xr) {
+        bufs.forEach((b, i) => tri(i, ms => ms.drv));
+        gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); gl.uniform1f(glL.uAlpha, 0.22);
+        bufs.forEach((b, i) => tri(i, ms => !ms.drv));
+        gl.uniform1f(glL.uAlpha, 1); gl.depthMask(true); gl.disable(gl.BLEND);
+      } else bufs.forEach((b, i) => tri(i));
       if (cut && cut.fill && cut.cap && model && model.bounds) {   // Schnittfläche: Stencil-Parität des aufgeschnittenen (geschlossenen) Rumpfs, dann Ebene füllen
         const b = bufs[0], m = radius * 2.2;
         gl.enable(gl.STENCIL_TEST); gl.clear(gl.STENCIL_BUFFER_BIT); gl.colorMask(false, false, false, false); gl.depthMask(false); gl.disable(gl.DEPTH_TEST);
@@ -5872,8 +7382,17 @@
     if (model && model.fin && model.fin.hl) it.push(['hlw', 'Höhenleitwerk', HL().show !== false]);
     if (model && model.fin && model.fin.rud) it.push(['rud', 'Ruder', FN().rud.show !== false]);
     if (model && model.boom) it.push(['boom', 'Leitwerksrohr', BM().show !== false]);
+    {
+      const dc = state.cfg.rproDrv, pc = state.cfg.rproPrint, hD = !!(dc && window.RproAntrieb), hP = !!(pc && window.RproDruck);
+      if (hD) it.push(['drv', 'Antrieb & Akkus', !!dc.on]);
+      if (hP) it.push(['prn', '3D-Druck-Teile', !!pc.on]);
+      if (hP && pc.on) it.push(['expl', 'Teile auseinander', !!pc.expl]);
+      const xd = hD && dc.on, xp = hP && pc.on && !pc.expl && Array.isArray(pc.tubes) && pc.tubes.length > 0;
+      if (xd || xp) it.push(['xray', 'Rumpf durchsichtig', xd ? dc.xray !== false : pc.xray !== false]);
+    }
     it.push(['wire', 'Drahtgitter', renderMode() === 'wire']);
     it.push(['curv', 'Krümmung', ana === 'curv'], ['zebra', 'Zebra', ana === 'zebra']);
+    if (model && (model.base || (model.fine && model.devMesh))) it.push(['dev', 'Abweichung', ana === 'dev']);
     return it;
   }
   function drawViewBtns() {
@@ -5902,10 +7421,40 @@
     else if (k === 'hlw') { HL().show = HL().show === false; build(); }
     else if (k === 'rud') { const r = FN().rud; r.show = r.show === false; build(); }
     else if (k === 'boom') { BM().show = BM().show === false; build(); }
+    else if (k === 'drv') { const dc = state.cfg.rproDrv; if (dc) dc.on = !dc.on; }
+    else if (k === 'prn' || k === 'expl') { const pc = state.cfg.rproPrint; if (pc) { if (k === 'prn') pc.on = !pc.on; else pc.expl = !pc.expl; } }
+    else if (k === 'xray') {   // gilt für Antrieb & Akkus und die Rohrkanäle gemeinsam
+      const dc = state.cfg.rproDrv, pc = state.cfg.rproPrint, xd = !!(dc && dc.on && window.RproAntrieb), nv = !(xd ? dc.xray !== false : !!(pc && pc.xray !== false));
+      if (dc) dc.xray = nv; if (pc) pc.xray = nv;
+    }
     else if (k === 'wire') S('rproRender', renderMode() === 'wire' ? 'fine' : 'wire');
     else if (k === 'curv') S('rproAna', ana === 'curv' ? 'off' : 'curv');
     else if (k === 'zebra') S('rproAna', ana === 'zebra' ? 'off' : 'zebra');
+    else if (k === 'dev') S('rproAna', ana === 'dev' ? 'off' : 'dev');
     buildSidebar(); draw();
+  }
+  // ---- Zusatzmodule am Rumpf: Antrieb & Akkus (rproAntrieb.js, Feature „rproAntrieb“) und 3D-Druck-Teilung mit Fädelrohren
+  // (rproDruck.js, Feature „rproDruck“) — gleiche Schnittstelle, alles geschützt, der Rumpf selbst ändert sich nicht ----
+  const DRV = () => (window.RproAntrieb && state.cfg.rproDrv && state.cfg.rproDrv.on ? window.RproAntrieb : null);
+  const PRN = () => (window.RproDruck && state.cfg.rproPrint && state.cfg.rproPrint.on ? window.RproDruck : null);
+  const ADD = () => [DRV(), PRN()].filter(Boolean);
+  const drvErr = e => console.warn('Rumpf/Zusatzmodul:', e);
+  function drvMeshes() { const out = []; if (!model || model.err) return out; for (const R of ADD()) try { const g = R.geo(); if (g && !g.err && g.meshes) out.push(...g.meshes); } catch (e) { drvErr(e); } return out; }
+  function drvXray() { const c = state.cfg.rproDrv, P = PRN(); return !!(c && c.on && c.xray !== false && window.RproAntrieb) || !!(P && P.wantXray && P.wantXray()); }
+  function drvHandles(kind) { const out = []; if (!model || model.err) return out; for (const R of ADD()) try { for (const h of R.handles(kind) || []) { h.mod = R; out.push(h); } } catch (e) { drvErr(e); } return out; }
+  function drvDraw2d(kind, xf) { if (model && !model.err) for (const R of ADD()) try { R.draw2d(kind, ctx, (u, v) => xf.P(u, v)); } catch (e) { drvErr(e); } }
+  function drvSection(pl, P, x) { if (model && !model.err) for (const R of ADD()) try { R.drawSection(ctx, pl, P, x); } catch (e) { drvErr(e); } }
+  const XPL = x => ({ n: [1, 0, 0], d: x, U: [0, 0, 1], W: [0, 1, 0] });   // Spant-/Schnittebene bei X (Bild: Z nach rechts, Y hoch)
+  // Schnittstelle für rproAntrieb.js (App.rproDrvHost)
+  function drvHost() {
+    return {
+      model, bodyHalf: x => bodyHalf(model, x), meshFromGrid,
+      draw: () => draw(), commit: () => histCommit(),
+      mesh: () => { needMesh(); return model && !model.err ? model : null; },   // Modell mit 3D-Netz (2D-Ansichten bauen sonst ohne)
+      name: () => projBase(), up: () => C('rproUp'),
+      view: v => { S('rproView', v); if (v === '3d') resetCam(); buildSidebar(); draw(); },
+      cutAt: x => { const q = CUT(); q.on = true; q.axis = 'x'; q.a1 = 0; q.a2 = 0; S('rproCutX', r1(x)); S('rproView', 'cut'); cam2.cut = { zoom: 1, px: 0, py: 0 }; buildSidebar(); draw(); }
+    };
   }
   function draw3d() {
     ctx.fillStyle = col('--bg', '#0f1216'); ctx.fillRect(0, 0, W, H);
@@ -5913,25 +7462,32 @@
     let { mn, mx } = model.bounds;
     // Haube abgenommen + Sicke: Rumpf mit wirklich vertiefter Auflage zeigen (einmal je Modell berechnet)
     let body = model.mesh;
+    if ((model.base || model.fine) && C('rproAna') === 'dev' && model.devMesh && renderMode() !== 'wire') body = model.devMesh;
     if (C('rproKhHide') && renderMode() !== 'wire' && model.kh && model.kh.N && sicke()) {
       if (model.skMesh === undefined) { try { model.skMesh = sickeMesh(); } catch (e) { console.warn('Rumpf: Sicke nicht darstellbar', e); model.skMesh = null; } }
       if (model.skMesh) body = model.skMesh;
     }
-    const meshes = [body];
-    if (C('rproKhHide') && renderMode() !== 'wire' && model.kh && model.kh.N && FRM().on && FRM().show !== false) {
+    // 3D-Druck: Teile auseinandergezogen (echte Druckteile statt Rumpf, ohne Anbauten)
+    let ex = null; { const R = PRN(); if (R && R.explodeMeshes && renderMode() !== 'wire') try { ex = R.explodeMeshes(); } catch (e) { drvErr(e); } }
+    if (ex) for (const em of ex) { const b = meshBounds(em); mn = mn.map((v, k) => Math.min(v, b.mn[k])); mx = mx.map((v, k) => Math.max(v, b.mx[k])); }
+    const meshes = ex ? ex.slice() : [body];
+    if (!ex && C('rproKhHide') && renderMode() !== 'wire' && model.kh && model.kh.N && FRM().on && FRM().show !== false) {
       if (model.frMesh === undefined) { try { model.frMesh = frameMesh(); } catch (e) { console.warn('Rumpf: Haubenrahmen nicht darstellbar', e); model.frMesh = null; } }
       if (model.frMesh) meshes.push(model.frMesh);
     }
-    for (const wm of [model.wingMesh, model.hlwMesh, model.rudMesh, model.boomMesh].concat(model.vtBores || [])) if (wm) { meshes.push(wm); const b = meshBounds(wm); mn = mn.map((v, k) => Math.min(v, b.mn[k])); mx = mx.map((v, k) => Math.max(v, b.mx[k])); }
+    if (!ex) for (const wm of [model.wingMesh, model.hlwMesh, model.rudMesh, model.boomMesh].concat(model.vtBores || [])) if (wm) { meshes.push(wm); const b = meshBounds(wm); mn = mn.map((v, k) => Math.min(v, b.mn[k])); mx = mx.map((v, k) => Math.max(v, b.mx[k])); }
     radius = Math.max(1, Math.hypot(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]) / 2);
     // Drehpunkt weit außerhalb des (neuen) Modells -> wieder Modellmitte
     if (pivot && pivot.some((v, k) => v < mn[k] - radius || v > mx[k] + radius)) { pivot = null; cam.px = cam.py = 0; }
     center = pivot || [(mn[0] + mx[0]) / 2, (mn[1] + mx[1]) / 2, (mn[2] + mx[2]) / 2];
-    const cut = cutSpec(); if (cut) cut.cap = body === model.mesh && !(C('rproKhHide') && model.kh && model.kh.N);
+    const dms = ex ? [] : drvMeshes(), xr = dms.length > 0 && drvXray();   // Antrieb & Akkus, Rohrkanäle (ohne Einfluss auf Ausschnitt/Drehpunkt)
+    for (const dm of dms) meshes.push(dm);
+    const cut = cutSpec(); if (cut) cut.cap = !ex && (body === model.mesh || body === model.devMesh) && !(C('rproKhHide') && model.kh && model.kh.N) && !xr;
     lastMeshes = meshes; lastCut = cut;
-    if (glActive()) { glc.style.display = ''; glDraw(meshes, cut); ctx.clearRect(0, 0, W, H); }
+    if (glActive()) { glc.style.display = ''; glDraw(meshes, cut, xr); ctx.clearRect(0, 0, W, H); }
+    else if (dms.length) { glHide(); const acc = []; for (const m of meshes) drawShaded(m, cut, acc, xr && !m.drv ? 0.28 : 1); drawFaces(acc); }
     else { glHide(); for (const m of meshes) drawShaded(m, cut); }
-    if (C('rproShowSt')) {
+    if (C('rproShowSt') && !ex) {
       ctx.strokeStyle = 'rgba(255,210,120,.85)'; ctx.lineWidth = 1.2;
       for (const s of model.FR) {
         if (model.boom && s.x > model.boom.xT + 1e-6) continue;   // Spanten hinter dem Übergang wirken nicht
@@ -5939,18 +7495,39 @@
         for (const sg of [1, -1]) { ctx.beginPath(); pts.forEach((q, i) => { const p = scr(q[0], q[1], sg * q[2]); i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y); }); ctx.stroke(); }
       }
     }
+    { const R = PRN(); if (R && R.overlay3d) try { R.overlay3d(ctx, scr, !!ex); } catch (e) { drvErr(e); } }
     drawAxes(); drawViewBtns();
     if (pivot && window.ViewCube && ViewCube.drawPivot) { const q = scr(pivot[0], pivot[1], pivot[2]); ViewCube.drawPivot(ctx, q.x, q.y); }
-    setInfo(infoText() + (cut ? '<br>' + cutName(cut) + ' · ' + T('Pfeiltasten verschieben die Ebene') : ''));
+    const di = ADD().map(R => { try { return R.info() || ''; } catch (e) { drvErr(e); return ''; } }).filter(Boolean).join('<br>');
+    setInfo(infoText() + (di ? '<br>' + di : '') + (cut ? '<br>' + cutName(cut) + ' · ' + T('Pfeiltasten verschieben die Ebene') : ''));
   }
   function infoText() {
     const { mn, mx } = model.bounds;
     const dim = k => (mx[k] - mn[k]).toFixed(1);
+    if (model.base) {
+      const e = model.bd.e, nk = BLINES.reduce((a, k) => a + e.out[k].length, 0), np = e.fr.reduce((a, f) => a + f.pts.length, 0);
+      return T('Rumpf: Grundkörper (Netz 1:1)') + (e.name ? ' „' + e.name + '“' : '') + ' · ' + T('Umriss-Korrekturen') + ': ' + nk + ' · ' + T('Spantlagen') + ': ' + e.fr.length + (np ? ' (' + T('Spantpunkte') + ': ' + np + ')' : '')
+        + '<br>' + Math.round(model.ntri) + ' ' + T('Dreiecke') + ' · ' + dim(0) + ' × ' + dim(1) + ' × ' + dim(2) + ' mm · ' + T('Volumen') + ' ' + (model.vol / 1000).toFixed(1) + ' cm³'
+        + '<br>' + baseHalfInfo(model.bd.pr, true) + (model.dMax > 1e-6 ? ' · ' + T('Korrekturen verschieben bis') + ' ' + model.dMax.toFixed(2) + ' mm' : ' · ' + T('keine Korrektur: Form = Netz'))
+        + (C('rproAna') === 'dev' ? '<br><span style="opacity:.8">' + T('Abweichung zum Original: weiß = unverändert, rot = nach außen, blau = nach innen, volle Farbe ab') + ' ' + model.devRef.toFixed(2) + ' mm</span>' : '');
+    }
     return T('Rumpf: Umrisse + Spanten') + ' · ' + model.FR.length + ' ' + T('Spanten') + ' · ' + LINES.map(k => outlines()[k].length).reduce((a, b) => a + b, 0) + ' ' + T('Umrisspunkte')
       + '<br>' + Math.round(model.ntri) + ' ' + T('Dreiecke') + ' · ' + dim(0) + ' × ' + dim(1) + ' × ' + dim(2) + ' mm'
       + ' · ' + T('Volumen') + ' ' + (model.vol / 1000).toFixed(1) + ' cm³'
+      + (model.fine ? '<br>' + fineInfo(model) : model.fineErr ? '<br><span style="color:#fb8">' + T('Feinform') + ': ' + model.fineErr + '</span>' : '')
       + (model.wingMesh ? ' · ' + T('Tragfläche (nur Anzeige)') + ' ' + Math.round(model.wingMesh.ntri) + ' ' + T('Dreiecke') : '')
       + (model.boom ? '<br>' + boomInfo(model.boom) : '');
+  }
+  // Infozeile Feinform (3D-Ansicht)
+  function fineInfo(m) {
+    const fz = m.fine, f = fineCfg(), parts = [];
+    parts.push(T('Feinform') + ' (' + T('Netz') + (f && f.name ? ' „' + f.name + '“' : '') + '): ' + T('Rumpf') + ' ' + T(fz.bodyOn ? 'an' : 'aus') + (fz.fin ? ' · ' + T('Leitwerk') + ' ' + T(fz.finW > 0 ? 'an' : 'aus') : ''));
+    if (fz.bodyOn && m.dMax != null) parts.push(m.dMax > 0.005 ? T('Änderungen verschieben bis') + ' ' + m.dMax.toFixed(2) + ' mm ' + T('gegenüber dem Netz') : T('unverändert: Form = Netz'));
+    if (fz.bodyOn && fz.par) parts.push(T('parametrisch bis X') + ' ' + (fz.par[0] - m.x0).toFixed(0) + ' mm, ' + T('Freiform ab') + ' ' + (fz.par[1] - m.x0).toFixed(0) + ' mm');
+    if (f && f.hide.length) parts.push(f.hide.length + ' ' + T('Bereiche nur Grundform'));
+    let s = parts.join(' · ');
+    if (C('rproAna') === 'dev' && m.devMesh) s += '<br><span style="opacity:.8">' + T('Abweichung zum Netz: weiß = unverändert, rot = nach außen, blau = nach innen, volle Farbe ab') + ' ' + m.devRef.toFixed(2) + ' mm</span>';
+    return s;
   }
   function boomInfo(g) {
     const bad = g.dev > 0.3 || g.warn.length;
@@ -6416,6 +7993,7 @@
   // Griffe je Ansicht. t: 'pt' Umrisspunkt, 'ptan' dessen Tangente, 'fr' Spantlage, 'yw' breiteste Stelle (Ei),
   // 'node'/'ntan' Knoten/Tangente (freier Spant), 'rtx'/'rty'/'rby'/'rbx' Eckradien, 'sl' Neigung, 'dia' Kreis.
   function handles(kind) {
+    if (model && model.base) return baseHandles(kind).concat(drvHandles(kind));
     const out = [];
     if (!model || !model.L || !model.P) return out;
     const o = outlines(), fr = formers(), sel = selIdx(), sp = selPt(), all = !!C('rproShowTan');
@@ -6493,9 +8071,9 @@
       else if (h.t === 'yw' && FX.wid && (!h.sec || lineLocked('w'))) h.locked = true;   // Spantansicht: Raute trägt auch die Breite
       else if ((h.t === 'st' && lineLocked('top')) || (h.t === 'sb' && lineLocked('bot')) || (h.t === 'sw' && lineLocked('w'))) h.locked = true;
     }
-    return out;
+    return out.concat(drvHandles(kind));
   }
-  const sameH = (a, b) => !!a === !!b && (!a || (a.t === b.t && a.line === b.line && a.k === b.k && a.i === b.i && a.tan === b.tan));
+  const sameH = (a, b) => !!a === !!b && (!a || (a.t === b.t && a.line === b.line && a.k === b.k && a.i === b.i && a.tan === b.tan && a.side === b.side));
   // Verlauf der Verrundungskanten (DevFus: violett oben, cyan unten) in Seiten-/Draufsicht.
   function filletLines(kind) {
     const FR = model.FR, up = [], lo = [], segs = [];
@@ -6555,6 +8133,7 @@
     return fl.length ? '<br><span style="color:#ffd27a">🔒 ' + T('fixiert:') + ' ' + fl.join(' · ') + '</span>' : '';
   }
   function draw2d(kind) {
+    if (model && model.base) { draw2dBase(kind); return; }
     ctx.fillStyle = col('--bg', '#0f1216'); ctx.fillRect(0, 0, W, H);
     const xf = view2dBase(kind);
     const b = model && model.bounds ? model.bounds : null;
@@ -6579,6 +8158,26 @@
       };
       // gerade Abschnitte der Umrisse hervorheben
       const straightMarks = (ln, mir) => { const q = outlines()[ln]; q.forEach((p, k) => { if (p.l && k < q.length - 1) line([[p.x, p.v], [q[k + 1].x, q[k + 1].v]], 1, '#ffd166', 3, mir); }); };
+      // Feinform: tatsächliche Kontur (Grundform + Rest zum Netz, inkl. Leitwerk) dünn über den Umrissen der Grundform
+      const FCOL = 'rgba(255,255,255,.6)', fineSil = () => {
+        if (model.fineSil) return model.fineSil;
+        const Gm = model.G, K = Gm.length, NB = Gm[0].length, o = { top: [], bot: [], w: [] };
+        for (let b = 0; b < NB; b++) { let y0 = Infinity, y1 = -Infinity, z1 = 0; for (let a = 0; a < K; a++) { const q = Gm[a][b]; if (q[1] < y0) y0 = q[1]; if (q[1] > y1) y1 = q[1]; if (q[2] > z1) z1 = q[2]; } const x = Gm[0][b][0]; o.top.push([x, y1]); o.bot.push([x, y0]); o.w.push([x, z1]); }
+        return (model.fineSil = o);
+      };
+      // Grenze parametrisch | Freiform (Feinform „Parametrisch bis X“): gestrichelt, Übergangsende blasser; ax 1 = Seite (Y), 2 = Draufsicht (Z)
+      const parMark = ax => {
+        const pa = model.fine && model.fine.par, bd = model.bounds; if (!pa || !bd) return;
+        const lo = ax === 2 ? -bd.mx[2] : bd.mn[1], hi = ax === 2 ? bd.mx[2] : bd.mx[1], pad = 0.06 * (hi - lo);
+        ctx.font = '11px system-ui'; ctx.setLineDash([6, 4]);
+        pa.forEach((x, i) => {
+          const a = xf.P(x, lo - pad), c = xf.P(x, hi + pad);
+          ctx.strokeStyle = i ? 'rgba(120,220,140,.45)' : 'rgba(120,220,140,.95)'; ctx.lineWidth = i ? 1 : 1.5;
+          ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(c.x, c.y); ctx.stroke();
+          if (!i) { ctx.fillStyle = 'rgba(140,235,160,.95)'; ctx.fillText('◀ ' + T('parametrisch') + ' | ' + T('Freiform') + ' ▶', c.x - 60, c.y - 5); }
+        });
+        ctx.setLineDash([]);
+      };
       const circ = model.circ && model.circ.length, eff = key => { const pts = []; for (let q = 0; q <= 240; q++) { const x = model.x0 + (model.x1 - model.x0) * q / 240, bx = boxAt(model, x); pts.push([x, bx[key]]); } return pts; };
       if (kind === 'side') {
         line(linePts(model.L.top, 24), 1, '#4fc3f7', 2); line(linePts(model.L.bot, 24), 1, '#4fc3f7', 2);
@@ -6590,6 +8189,8 @@
         for (const [u, l] of filletLines('side')) { line(u, 1, 'rgba(200,120,255,.85)', 1); line(l, 1, 'rgba(80,220,230,.85)', 1); }
         frLines(bx => bx.bot - 10, bx => bx.top + 10);
         drawAttach('side', xf); drawCanopy('side', xf); drawBoom('side', xf); drawVt('side', xf);
+        drvDraw2d('side', xf);
+        if (model.fine) { const fs = fineSil(); line(fs.top, 1, FCOL, 1); line(fs.bot, 1, FCOL, 1); parMark(1); }
       } else if (kind === 'top') {
         line(linePts(model.L.w, 24), 1, '#4fc3f7', 2, true);
         straightMarks('w', true);
@@ -6600,6 +8201,8 @@
         const a = xf.P(model.bounds.mn[0], 0), c = xf.P(model.bounds.mx[0], 0); ctx.strokeStyle = 'rgba(180,200,220,.4)'; ctx.setLineDash([8, 4]); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(c.x, c.y); ctx.stroke(); ctx.setLineDash([]);
         frLines(bx => -bx.w - 10, bx => bx.w + 10);
         drawAttach('top', xf); drawCanopy('top', xf); drawBoom('top', xf); drawVt('top', xf);
+        drvDraw2d('top', xf);
+        if (model.fine) { line(fineSil().w, 1, FCOL, 1, true); parMark(2); }
       } else {
         // Spantansicht ('sec'): alle Spanten blass, gewählter rot (anklickbar). Schnittansicht ('cut'): Schnitt bei rproCutX blau.
         const cut = kind === 'cut';
@@ -6609,6 +8212,12 @@
         };
         model.FR.forEach((f, i) => { if (cut || i !== sel) frCurve(f, i); });
         if (!cut && model.FR[sel]) frCurve(model.FR[sel], sel);
+        // Feinform: Grundform des Spants (Knoten/Griffe gehören zu ihr) gestrichelt, rot = tatsächlicher Querschnitt mit Feinform
+        if (!cut && fineBody(model) && model.FR[sel]) {
+          const q3 = polyOf(secParams(model, model.FR[sel].x).nodes, 24); ctx.strokeStyle = 'rgba(255,200,120,.8)'; ctx.setLineDash([4, 3]); ctx.lineWidth = 1;
+          for (const sg of [1, -1]) { ctx.beginPath(); q3.forEach((p0, k) => { const p = xf.P(sg * Math.max(0, p0[1]), p0[0]); k ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y); }); ctx.stroke(); }
+          ctx.setLineDash([]);
+        }
         ctx.lineWidth = 1;
         const f = fr[sel];
         if (!cut && f) {   // Nummer des bearbeiteten Spants groß über der Kurve
@@ -6628,14 +8237,16 @@
           const sp2 = secParams(model, x), segs = [];
           for (let k = 0; k + 1 < sp2.nodes.length; k++) segs.push({ P: segP(sp2.nodes[k], sp2.nodes[k + 1]).map(q => [q[1], q[0]]) });
           const Ss = curvSamples(segs, 24); drawComb(xf, Ss.map(q => ({ x: q.x, v: q.v, k: q.k, n: q.n })), kRob(Ss));
-          // gespiegelte Hälfte: z -> -z
-          drawComb(xf, Ss.map(q => ({ x: -q.x, v: q.v, k: -q.k, n: [-q.n[0], q.n[1]] })), kRob(Ss));
+          // gespiegelte Hälfte: z -> -z (Normale mitspiegeln, Krümmung behält ihr Vorzeichen — vorher zusätzlich k negiert:
+          // Kamm links nach innen geklappt und gezackt, sah wie ein unsymmetrischer Spant aus; 2026-12-09)
+          drawComb(xf, Ss.map(q => ({ x: -q.x, v: q.v, k: q.k, n: [-q.n[0], q.n[1]] })), kRob(Ss));
           secInfl = curvStats(Ss);
         }
         ctx.strokeStyle = '#4fc3f7'; ctx.lineWidth = 2.2;
         if (cut) for (const Lp of loops) { ctx.beginPath(); Lp.forEach((q, i) => { const p = xf.P(q[2], q[1]); i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y); }); ctx.closePath(); ctx.stroke(); ctx.fillStyle = 'rgba(79,195,247,.15)'; ctx.fill(); }
         drawCanopy(kind, xf);
         if (cut) drawVtCut(x, xf);
+        if (cut || f) drvSection(XPL(x), (u, v) => xf.P(u, v), x);
         let txt = cut ? T('Schnitt bei X =') + ' ' + x.toFixed(1) + ' mm' : f ? T('Spant') + ' ' + (sel + 1) + ' (' + T('rot') + ') · X ' + f.x.toFixed(1) + ' mm · ' + T(TYPE_NAME[f.type]) : '';
         if (loops.length) {
           let y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
@@ -6680,6 +8291,7 @@
       else if (h.t === 'wg') fill = '#9cf0b4';
       else if (h.t === 'vg') fill = '#d9b8ff';
       else if (h.t === 'fg') fill = '#f0c8ff';
+      else if (h.t === 'drv') fill = h.col || '#8fc0ff';
       else fill = '#5aa9ff';
       if (h.locked) fill = 'rgba(150,160,170,.9)';
       ctx.fillStyle = isHot ? '#fff' : fill;
@@ -6705,6 +8317,100 @@
       if (model && model.err) txt += '<br><span style="color:#f88">' + model.err + '</span>';
       setInfo(txt + fixInfo(kind));
     }
+    drawAxes2d(kind);
+  }
+  // 2D-Ansichten im Grundkörper-Modus: Original gestrichelt, Rumpf (mit Korrekturen) blau, Dickenlinie orange, Spantlagen und
+  // Korrekturen als Griffe; Spantansicht: Querschnitt der gewählten Spantlage mit ihren Punkten; Schnittansicht wie gewohnt.
+  function draw2dBase(kind) {
+    ctx.fillStyle = col('--bg', '#0f1216'); ctx.fillRect(0, 0, W, H);
+    const xf = view2dBase(kind), m = model, D = m.bd && m.bd.D, bb = m.bounds;
+    if (bb) { const iu = kind === 'side' || kind === 'top' ? 0 : 2, iv = kind === 'top' ? 2 : 1; grid2d(xf, bb.mn[iu] - 100, bb.mx[iu] + 100, bb.mn[iv] - 100, bb.mx[iv] + 100); }
+    if (kind === 'side' || kind === 'top') drawImg(kind, xf);
+    if (!D) { setInfo(m.err || T('Kein Grundkörper.'), true); drawAxes2d(kind); return; }
+    const e = m.bd.e, s = bSel(), K = D.K, px = 1 / xf.sc;
+    const poly = (pts, colr, wdt, dash, mir) => {
+      ctx.strokeStyle = colr; ctx.lineWidth = wdt; ctx.setLineDash(dash || []);
+      for (const sg of (mir ? [1, -1] : [1])) { ctx.beginPath(); pts.forEach((q, i) => { const p = xf.P(q[0], sg * q[1]); i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y); }); ctx.stroke(); }
+      ctx.setLineDash([]);
+    };
+    const ring = (R, colr, wdt, dash, a0, a1) => {   // Halbspant gespiegelt (Spantansicht: u = z, v = y); a0..a1 = Teil
+      ctx.strokeStyle = colr; ctx.lineWidth = wdt; ctx.setLineDash(dash || []);
+      const i0 = a0 == null ? 0 : a0, i1 = a1 == null ? K - 1 : a1;
+      for (const sg of [1, -1]) { ctx.beginPath(); for (let k = i0; k <= i1; k++) { const p = xf.P(sg * R[2 * k + 1], R[2 * k]); k > i0 ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y); } ctx.stroke(); }
+      ctx.setLineDash([]);
+    };
+    const band = (xa, xb, fill) => { const a = xf.P(xa, 0), c = xf.P(xb, 0); ctx.fillStyle = fill; ctx.fillRect(Math.min(a.x, c.x), 0, Math.abs(c.x - a.x), H); };
+    let txt = '';
+    if (kind === 'side' || kind === 'top') {
+      const Ls = baseLines(m), lines = kind === 'side' ? ['top', 'bot', 'yw'] : ['w'];
+      if (s.t === 'k' && lines.includes(s.line)) { const q = e.out[s.line][s.k]; band(q.x - q.rl, q.x + q.rr, 'rgba(90,169,255,.08)'); }
+      if (s.t === 'f' || s.t === 'p') { const f = e.fr[s.i]; band(f.x - f.rl, f.x + f.rr, 'rgba(255,120,120,.07)'); }
+      for (const ln of lines) {
+        poly(Ls.ox.map((x, i) => [x, Ls.o[ln][i]]), 'rgba(200,210,225,.6)', 1, [5, 4], ln === 'w');
+        poly(Ls.xs.map((x, i) => [x, Ls[ln][i]]), ln === 'yw' ? 'rgba(255,190,80,.85)' : '#4fc3f7', ln === 'yw' ? 1.2 : 2, null, ln === 'w');
+      }
+      if (kind === 'top') { const a = xf.P(D.x0, 0), c = xf.P(D.x1, 0); ctx.strokeStyle = 'rgba(180,200,220,.4)'; ctx.setLineDash([8, 4]); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(c.x, c.y); ctx.stroke(); ctx.setLineDash([]); }
+      ctx.font = '10px system-ui';
+      e.fr.forEach((f, i) => {
+        const x = clamp(+f.x, D.x0, D.x1), bx = baseBox(m, x), on = (s.t === 'f' || s.t === 'p') && s.i === i;
+        const a = xf.P(x, kind === 'side' ? bx.bot - 10 * px : -bx.w - 10 * px), c = xf.P(x, kind === 'side' ? bx.top + 10 * px : bx.w + 10 * px);
+        ctx.strokeStyle = on ? 'rgba(255,120,120,.9)' : f.pts.length ? 'rgba(255,200,120,.6)' : 'rgba(180,200,220,.35)'; ctx.lineWidth = on ? 1.6 : 1;
+        if (!on) ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(c.x, c.y); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = on ? '#ff9a9a' : 'rgba(200,215,230,.7)'; ctx.fillText(String(i + 1) + (f.pts.length ? '*' : ''), c.x - 3, c.y - 4);
+      });
+      drvDraw2d(kind, xf);
+      txt = T(kind === 'side' ? 'Seitenansicht' : 'Draufsicht') + ' · ' + T('Grundkörper (Netz 1:1)') + ': ' + T('gestrichelt = Original, blau = Rumpf') + (kind === 'side' ? ', ' + T('orange = Dickenlinie') : '');
+      if (s.t === 'k') { const q = e.out[s.line][s.k]; txt += '<br>' + T(BLINE_NAME[s.line]) + ', ' + T('Korrektur') + ' ' + (s.k + 1) + ': X ' + q.x.toFixed(1) + ' · Δ ' + q.d.toFixed(2) + ' mm · ' + T('Bereich') + ' −' + q.rl.toFixed(0) + ' / +' + q.rr.toFixed(0) + ' mm'; }
+      else if (s.t === 'f' || s.t === 'p') { const f = e.fr[s.i]; txt += '<br>' + T('Spantlage') + ' ' + (s.i + 1) + ': X ' + f.x.toFixed(1) + ' mm · ' + (f.pts.length ? f.pts.length + ' ' + T('Punkte') + ' · ' + T('Bereich') + ' −' + f.rl.toFixed(0) + ' / +' + f.rr.toFixed(0) + ' mm' : T('ohne Korrektur (Spant für den Bausatz)')); }
+      txt += '<br><span style="opacity:.7">' + T('Doppelklick auf eine Linie = Korrektur einfügen (Form bleibt), daneben = Spantlage · Kreis ziehen = Lage und Betrag, Dreiecke = Einflussbereich, Quadrat = Spantlage · Rechtsklick oder Entf = löschen · Alt+Ziehen/Rad = Bild') + '</span>';
+    } else {
+      const cut = kind === 'cut', fi = s.fi, f = fi >= 0 ? e.fr[fi] : null;
+      const x = cut ? (+C('rproCutX') || 0) : f ? clamp(+f.x, D.x0, D.x1) : (D.x0 + D.x1) / 2;
+      e.fr.forEach((g, i) => { if (!cut && i === fi) return; const R = D.ring(clamp(+g.x, D.x0, D.x1)).R; ring(R, 'rgba(180,200,220,.22)', 1); });
+      if (cut) {
+        const loops = sectionAt(x);
+        ctx.strokeStyle = '#4fc3f7'; ctx.lineWidth = 2.2;
+        for (const Lp of loops) { ctx.beginPath(); Lp.forEach((q, i) => { const p = xf.P(q[2], q[1]); i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y); }); ctx.closePath(); ctx.stroke(); ctx.fillStyle = 'rgba(79,195,247,.15)'; ctx.fill(); }
+        txt = T('Schnitt bei X =') + ' ' + x.toFixed(1) + ' mm';
+        if (loops.length) { const bx = baseBox(m, x); txt += ' · ' + (2 * bx.w).toFixed(1) + ' × ' + bx.h.toFixed(1) + ' mm · ' + T('Fläche') + ' ' + (loops.reduce((a, Lp) => a + loopArea(Lp), 0) / 100).toFixed(2) + ' cm²'; }
+        else txt += ' · ' + T('Schnittebene trifft den Rumpf nicht.');
+      } else if (f) {
+        const rb = D.base(x), ro = D.ringOutline(x), rc = D.ring(x);
+        ring(rb.R, 'rgba(200,210,225,.7)', 1, [5, 4]);
+        if (BLINES.some(k => e.out[k].length)) ring(ro.R, 'rgba(79,195,247,.55)', 1, [2, 3]);
+        if (s.t === 'p' && s.i === fi) {   // Bereich des gewählten Punkts längs des Umfangs
+          const p = f.pts[s.k], a0 = rc.s.findIndex(v => v >= p.s - p.r); let a1 = K - 1; while (a1 > 0 && rc.s[a1] > p.s + p.r) a1--;
+          if (a0 >= 0 && a1 > a0) ring(rc.R, 'rgba(255,225,77,.5)', 6, null, a0, a1);
+        }
+        ring(rc.R, 'rgba(255,120,120,.95)', 2);
+        { const p = xf.P(0, baseBox(m, x).top); ctx.font = 'bold 16px system-ui'; ctx.fillStyle = '#ff9a9a'; ctx.textAlign = 'center'; ctx.fillText(T('Spantlage') + ' ' + (fi + 1) + ' / ' + e.fr.length, p.x, p.y - 16); ctx.textAlign = 'left'; }
+        const bx = baseBox(m, x);
+        txt = T('Spantlage') + ' ' + (fi + 1) + ' · X ' + x.toFixed(1) + ' mm · ' + (2 * bx.w).toFixed(1) + ' × ' + bx.h.toFixed(1) + ' mm · ' + T('rot = Rumpf, grau gestrichelt = Original') + (BLINES.some(k => e.out[k].length) ? ', ' + T('blau gepunktet = nur Umriss-Korrektur') : '');
+        if (s.t === 'p' && s.i === fi) { const p = f.pts[s.k]; txt += '<br>' + T('Punkt') + ' ' + (s.k + 1) + ': ' + T('Lage') + ' ' + (p.s * 100).toFixed(1) + ' % · Δy ' + (+p.dy).toFixed(2) + ' · Δz ' + (+p.dz).toFixed(2) + ' mm · ' + T('Bereich') + ' ±' + (p.r * 100).toFixed(1) + ' %'; }
+        txt += '<br><span style="opacity:.7">' + T('Doppelklick auf die Kontur = Punkt einfügen · Punkt ziehen = Querschnitt verformen (längs X über den Bereich der Spantlage überblendet) · Rauten = Bereich längs des Umfangs · Pfeiltasten = vorige/nächste Spantlage · Rechtsklick oder Entf = löschen') + '</span>';
+      } else txt = T('Keine Spantlage — in der Seiten- oder Draufsicht neben die Umrisse doppelklicken.');
+      if (cut || f) drvSection(XPL(x), (u, v) => xf.P(u, v), x);
+    }
+    // Griffe
+    const hs = baseHandles(kind).concat(drvHandles(kind));
+    for (const h of hs) {
+      const p = xf.P(h.u, h.v), isHot = sameH(hot, h);
+      const seld = (h.t === 'bk' && s.t === 'k' && s.line === h.line && s.k === h.k) || (h.t === 'bf' && (s.t === 'f' || s.t === 'p') && s.i === h.i) || (h.t === 'bp' && s.t === 'p' && s.i === h.i && s.k === h.k);
+      let fill = h.t === 'drv' ? h.col || '#8fc0ff' : h.t === 'bk' ? (h.line === 'yw' ? '#ffaa46' : '#5aa9ff') : h.t === 'bf' ? (seld ? '#ff8a8a' : '#6fdc8c') : h.t === 'bp' ? '#ffd27a' : 'rgba(255,225,77,.95)';
+      ctx.fillStyle = isHot ? '#fff' : fill; ctx.strokeStyle = seld ? '#fff' : 'rgba(0,0,0,.6)'; ctx.lineWidth = seld ? 1.8 : 1;
+      for (const sg of (kind === 'top' && h.t === 'bk' ? [1, -1] : [1])) {
+        const q = sg > 0 ? p : xf.P(h.u, -h.v);
+        ctx.beginPath();
+        if (h.t === 'bf') ctx.rect(q.x - 5, q.y - 5, 10, 10);
+        else if (h.t === 'bkr' || h.t === 'bfr') { const d = h.side === 'l' ? -1 : 1; ctx.moveTo(q.x + d * 6, q.y); ctx.lineTo(q.x - d * 3, q.y - 5); ctx.lineTo(q.x - d * 3, q.y + 5); ctx.closePath(); }
+        else if (h.t === 'bpr') { ctx.moveTo(q.x, q.y - 5); ctx.lineTo(q.x + 5, q.y); ctx.lineTo(q.x, q.y + 5); ctx.lineTo(q.x - 5, q.y); ctx.closePath(); }
+        else ctx.arc(q.x, q.y, 4.5, 0, Math.PI * 2);
+        ctx.fill(); ctx.stroke();
+      }
+      if (kind === 'sec') { const pm = xf.P(-h.u, h.v); ctx.fillStyle = fill; ctx.beginPath(); ctx.arc(pm.x, pm.y, 2.2, 0, Math.PI * 2); ctx.fill(); }
+    }
+    if (m.err) txt += '<br><span style="color:#f88">' + m.err + '</span>';
+    setInfo(txt);
     drawAxes2d(kind);
   }
   // Anbauten in Seiten-/Draufsicht: Wurzelprofil + Anformungsbereich, Leitwerksgrundriss, Wurzelrippen-Ebene.
@@ -6972,7 +8678,7 @@
   }
   // Schnitt als DXF: Spantschnitt X ohne Winkel exakt aus den Spantkurven, sonst Netzschnitt in der (schrägen) Ebene.
   function exportCutDxf() {
-    if (!model || !model.mesh) build(); if (!model || !model.mesh) return;
+    needMesh(); if (!model || !model.mesh) return;
     const on = CUT().on; CUT().on = true; const cut = cutSpec(); CUT().on = on; if (!cut) return;
     if (cut.k === 0 && !cut.tilt) return exportSectionDxf();
     const loops = chainSegs(sectionSegs(model.mesh, cut)).map(L => { const e = L[L.length - 1]; return L.length > 3 && Math.hypot(e[0] - L[0][0], e[1] - L[0][1]) < 1e-3 ? L.slice(0, -1) : L; }).filter(L => L.length >= 3);
@@ -7018,6 +8724,7 @@
     ctx.moveTo(X(a0) - 18, Y(b0)); ctx.lineTo(X(a0) - 18, Y(b1)); ctx.moveTo(X(a0) - 24, Y(b0)); ctx.lineTo(X(a0) - 12, Y(b0)); ctx.moveTo(X(a0) - 24, Y(b1)); ctx.lineTo(X(a0) - 12, Y(b1)); ctx.stroke();
     ctx.fillText(nm[0] + ' ' + (a1 - a0).toFixed(1) + ' mm', (X(a0) + X(a1)) / 2, Y(b0) + 34);
     ctx.save(); ctx.translate(X(a0) - 26, (Y(b0) + Y(b1)) / 2); ctx.rotate(-Math.PI / 2); ctx.fillText(nm[1] + ' ' + (b1 - b0).toFixed(1) + ' mm', 0, 0); ctx.restore(); ctx.textAlign = 'left';
+    drvSection(cut, (u, v) => ({ x: X(u), y: Y(v) }), null);
     setInfo(cutName(cut) + ' · ' + (a1 - a0).toFixed(1) + ' × ' + (b1 - b0).toFixed(1) + ' mm · ' + T('Raster') + ' ' + st + ' mm' + hintTxt);
     drawAxes2dCut(nm);
   }
@@ -7159,6 +8866,7 @@
     { const r = canvas.getBoundingClientRect(); if (r.width > 0 && r.height > 0 && (Math.abs(r.width - W) > 0.5 || Math.abs(r.height - H) > 0.5)) fit(); }
     if (!(W > 0 && H > 0)) return;
     const v = C('rproView');
+    if ((v === '3d' || v === 'cut') && model && model.lazy) build();   // aus der 2D-Ansicht: Netz jetzt rechnen
     if (v === 'cut') { CUT().on = true; const cut = cutSpec(); if (cut && (cut.k !== 0 || cut.tilt)) { glHide(); draw2dCutAxis(cut); updateMini(); return; } }
     if (v === 'side' || v === 'top' || v === 'sec' || v === 'cut') {
       glHide();
@@ -7201,6 +8909,7 @@
     if (g.scrollIntoView) g.scrollIntoView({ block: 'start', behavior: 'smooth' });
   }
   function selectFormer(i) {
+    if (model && model.base) { const e = BED(); if (e && i >= 0 && i < e.fr.length) { bSelSet({ t: 'f', i, fi: i }); buildSidebar(); draw(); revealFormerMenu('rproBFr'); } return; }
     const fr = formers(); if (!(i >= 0 && i < fr.length)) return;
     if (i !== selIdx()) selNode = 1;
     S('rproSel', i); lastSel = 'fr'; buildSidebar(); draw(); revealFormerMenu();
@@ -7212,6 +8921,8 @@
     f.ctl[g] = true;
   }
   function applyHandle(h, u, v, ctrl) {
+    if (h.t === 'drv') { const R = h.mod || DRV(); if (R) R.apply(h, u, v, ctrl, C('rproView')); return; }
+    if (h.b) { baseApply(h, u, v); return; }
     const o = outlines(), fr = formers();
     if (h.t === 'fin') { const s = FN().fpts && FN().fpts[h.k]; if (s) { s.x = r1(u); s.y = r1(v); finSel = h.k; } return; }
     if (h.t === 'wg') {   // Leitlinie der Anformung: Stützpunkt relativ zu X-Bereich und Höhe Rumpf … Rippe speichern
@@ -7507,7 +9218,9 @@
       else {
         const [mx, my] = pos(e); const h = hitHandle(v, mx, my);
         if (h && e.button === 0) {
-          if (h.t === 'pt' || h.t === 'ptan') { S('rproPt', { line: h.line, k: h.k }); lastSel = 'pt'; }
+          if (h.t === 'drv') { /* Antrieb/Akku: keine Auswahl */ }
+          else if (h.b) baseSelect(h);
+          else if (h.t === 'pt' || h.t === 'ptan') { S('rproPt', { line: h.line, k: h.k }); lastSel = 'pt'; }
           else if (h.t === 'kh' || h.t === 'fcut' || h.t === 'wg' || h.t === 'vg' || h.t === 'fg') { /* Kabinenhaube / Schnittlinie / Leitlinie: keine Auswahl */ }
           else if (h.t === 'fin') finSel = h.k;
           else { S('rproSel', h.i); lastSel = 'fr'; if (h.t === 'node') selNode = h.k; }
@@ -7532,12 +9245,12 @@
       else if (dragMode === 'img') { const c = C(IMG_KEY[v]); if (c && xf2) { c.x += dx / xf2.sc; c.y -= dy / xf2.sc; syncImgInputs(); draw(); } }
       else if (dragMode === 'crop' && xf2) { const [mx, my] = pos(e); cropB = xf2.inv(mx, my); draw(); }
       else if (dragMode === 'ref' && xf2) { const [mx, my] = pos(e); refB = xf2.inv(mx, my); draw(); }
-      else if (dragMode === 'handle' && dragH && xf2 && moved) { const [mx, my] = pos(e); const [u, w] = xf2.inv(mx, my); applyHandle(dragH, u, w, dragCtrl || e.ctrlKey); build(); draw(); }
+      else if (dragMode === 'handle' && dragH && xf2 && moved) { const [mx, my] = pos(e); const [u, w] = xf2.inv(mx, my); applyHandle(dragH, u, w, dragCtrl || e.ctrlKey); if (dragH.t !== 'drv') { bLight = true; try { build(); } finally { bLight = false; } } draw(); }
     });
     window.addEventListener('mouseup', () => {
       if (dragging && dragMode === 'crop') { if (moved) finishCrop(C('rproView')); else { cropA = cropB = null; draw(); } }
       if (dragging && dragMode === 'ref' && moved && refA && refB) finishRef(C('rproView'));   // Strecke aufgezogen (sonst: zweiter Klick)
-      if (dragging && dragMode === 'handle') buildSidebar();
+      if (dragging && dragMode === 'handle') { if (dragH && dragH.t === 'drv') { const R = dragH.mod || window.RproAntrieb; if (R && R.refreshSidebar) R.refreshSidebar(); } else buildSidebar(); }
       if (dragging && !moved && dragMode === 'handle') draw();
       if (dragging && !moved && dragMode === 'pan' && pickFr != null) selectFormer(pickFr);                 // Spantkurve angeklickt
       else if (dragging && !moved && dragMode === 'handle' && dragH && C('rproView') === 'sec') revealFormerMenu();
@@ -7549,6 +9262,11 @@
       if (imgTool || performance.now() - imgToolEnd < 700) return;   // Doppelklick beim Bildwerkzeug: kein Spant/Punkt einfügen
       if (v === '3d') { resetCam(); draw(); return; }
       const [mx, my] = pos(e);
+      if (model && model.base) {   // Grundkörper: Korrektur / Spantlage / Spantpunkt einfügen
+        if ((v === 'side' || v === 'top' || v === 'sec') && !hitHandle(v, mx, my) && baseDbl(v, mx, my)) { build(); buildSidebar(); draw(); return; }
+        if (v === 'sec' || v === 'cut') { cam2[v] = { zoom: 1, px: 0, py: 0 }; draw(); }
+        return;
+      }
       if ((v === 'side' || v === 'top') && xf2) {
         if (hitHandle(v, mx, my)) return;
         if (v === 'side' && (khInsertAt(mx, my) || finInsertAt(mx, my))) { build(); buildSidebar(); draw(); return; }
@@ -7564,6 +9282,11 @@
       const v = C('rproView'); if (v === '3d') return;
       e.preventDefault();
       const [mx, my] = pos(e), h = hitHandle(v, mx, my); if (!h || h.locked) return;
+      if (h.b) {
+        const s = h.t === 'bk' ? { t: 'k', line: h.line, k: h.k } : h.t === 'bf' ? { t: 'f', i: h.i } : h.t === 'bp' ? { t: 'p', i: h.i, k: h.k } : null;
+        if (s && bDelete(s)) { build(); buildSidebar(); draw(); }
+        return;
+      }
       if (h.t === 'node') { const f = formers()[h.i]; if (f) removeNode(f, h.k); }
       else if (h.t === 'pt') { S('rproPt', { line: h.line, k: h.k }); removeOutPt(); }
       else if (h.t === 'kh' && /^n\d+$/.test(h.k)) {
@@ -7597,6 +9320,12 @@
       const v = C('rproView');
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'z' || e.key === 'Z' || e.key === 'y' || e.key === 'Y')) { e.preventDefault(); histStep((e.key === 'z' || e.key === 'Z') && !e.shiftKey); return; }
       if (e.key === 'Escape' && imgTool) { setImgTool(null); e.preventDefault(); return; }
+      if (model && model.base && v !== '3d' && v !== 'cut') {   // Grundkörper: Entf löscht die Auswahl, Pfeile = Spant (Spantansicht)
+        if (e.key === 'Delete') { if (bDelete(bSel())) { build(); buildSidebar(); draw(); } e.preventDefault(); }
+        else if (v === 'sec' && (e.key === 'ArrowLeft' || e.key === 'ArrowDown')) { bStepFr(-1); buildSidebar(); draw(); e.preventDefault(); }
+        else if (v === 'sec' && (e.key === 'ArrowRight' || e.key === 'ArrowUp')) { bStepFr(1); buildSidebar(); draw(); e.preventDefault(); }
+        return;
+      }
       if (v === 'sec') {
         if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') { selectFormer(selIdx() - 1); e.preventDefault(); }
         else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') { selectFormer(selIdx() + 1); e.preventDefault(); }
@@ -8695,6 +10424,97 @@
     }
     if (F && Array.isArray(F.wsnap)) F.wsnap = F.wsnap.map(q => [r2(q[0] * fx), q[1] * fy]);
   }
+  // Rumpf maßstäblich skalieren: alle Achsen um denselben Faktor f, um den Nullpunkt (Rumpfspitze meist bei X = 0). Mit dabei:
+  // Umrisse + Spanten (auch eigene Spantbilder), Fixierungen, Anbauten (Tragflächen-/V-Leitwerksanschluss, Seiten-/Höhenleitwerk,
+  // Kabinenhaube, Rumpfboot + Rohr), Grundkörper bzw. Feinform aus dem Netz (Maßstab + Korrekturen + eingepasste Grundform),
+  // Hintergrundbilder, Schnittlagen und die Lagen in den Folgereitern (Antrieb, 3D-Druck, Spanten-Bausatz, Schnittspanten —
+  // je Modul scaleBy, geschützt aufgerufen). Kaufteile (Motor, Akkus, Fädelrohre, Servos) behalten ihre Maße, ebenso
+  // Fertigungsmaße (Haubenstärke, Sicke, Rahmen, Spiel, Rohrwand, Steckungsbohrungen) — außer mfg = true.
+  function scaleUniform(f, mfg) {
+    if (!(f > 0) || !isFinite(f) || Math.abs(f - 1) < 1e-9) return false;
+    const has = v => v != null && v !== '' && isFinite(+v);
+    const sc = (o, keys) => { if (o && typeof o === 'object') for (const k of keys) if (has(o[k])) o[k] = r2(+o[k] * f); };
+    const scA = (a, keys) => { if (Array.isArray(a)) for (const q of a) sc(q, keys); };
+    const man = keys => mfg ? keys : [];
+    // Grundkörper (Netz 1:1): Maßstab und Korrekturen
+    if (BED()) bScale(f, f, f);
+    // parametrischer Rumpf (im Grundkörper-Modus nur, falls schon angelegt — er bleibt dort unberührt erhalten)
+    if (!baseOn() || state.cfg.rproOut) {
+      scaleAll(f, f, f);
+      for (const fr of formers()) sc(fr.bgc, ['len', 'x', 'y']);   // eigenes Hintergrundbild je Spant
+      jumpGapFix();
+    }
+    // Anbauten. Anformung/Projektion (Tragfläche, Seitenleitwerk, V-Leitwerk): Maße in mm, Leitlinien/Kehlen sind normiert.
+    const fil = w => { sc(w, ['te', 'fStr', 'fH', 'pD', 'pF', 'pB', 'pU', 'pL', 'pS', 'pTe', 'pTeR']); for (const k of ['pPts', 'pPtsR', 'pHalf', 'pHalfR']) scA(w[k], ['dx', 'dy']); };
+    const finSc = q => { sc(q, ['xLE', 'y0', 'cr', 'h', 'leR', 'R', 'tipRound', 'ctP', 'fThkMax']); scA(q.fpts, ['x', 'y', 'r']); fil(q); };
+    if (state.cfg.rproWing) { const w = WG(); sc(w, ['xLE', 'yLE', 'chord', 'z', 'cutZ'].concat(man(['cutPlay']))); fil(w); }
+    if (state.cfg.rproFin) finSc(FN());
+    if (state.cfg.rproHlw) sc(HL(), ['x', 'y', 'cr', 'ct', 'b', 'zS'].concat(man(['play'])));
+    if (state.cfg.rproVt) { const v = VT(); sc(v, ['xLE', 'yLE', 'chord', 'len', 'cutZ'].concat(man(['cutPlay']))); fil(v); scA(v.bores, ['x', 'y'].concat(man(['d', 'len']))); }
+    if (state.cfg.rproBoom) sc(BM(), ['x', 'd0', 'd1', 'len', 'sock'].concat(man(['wall', 'play'])));
+    if (state.cfg.rproKh) {
+      const k = KH(); sc(k, ['x', 'depth', 'len', 'radF', 'radR', 'curvF', 'curvB', 'curvR'].concat(man(['glass', 'skW', 'skD'])));
+      scA(k.pts, ['x', 'y', 'r', 'curv']);
+      if (mfg && k.fr && typeof k.fr === 'object') sc(k.fr, ['h', 't', 'play']);
+    }
+    // Feinform: Netz-Maßstab + Korrekturen zur Zeit der Umwandlung, eingepasste Grundform, Bereiche; Trennung Leitwerk (cut) ist in Netz-Koordinaten
+    const fz = fineCfg();
+    if (fz) {
+      bedScale(fz.bed, f, f, f);
+      const sv = { o: state.cfg.rproOut, r: state.cfg.rproFr, x: state.cfg.rproFix };
+      try {   // eingepasste Grundform mit demselben Weg wie die aktuelle skalieren (Daten kurz getauscht, wie bodyModelOf)
+        state.cfg.rproOut = fz.fit.out; state.cfg.rproFr = fz.fit.fr; state.cfg.rproFix = JSON.parse(JSON.stringify(DEF.rproFix));
+        scaleAll(f, f, f); fz.fit.out = state.cfg.rproOut; fz.fit.fr = state.cfg.rproFr;
+      } finally { state.cfg.rproOut = sv.o; state.cfg.rproFr = sv.r; state.cfg.rproFix = sv.x; }
+      if (fz.fit.fin) finSc(fz.fit.fin);
+      scA(fz.hide, ['x0', 'x1', 'r']); sc(fz, ['parTo', 'parR']); if (fz.stat) sc(fz.stat, ['dev']);
+      fineMemo = null;
+    }
+    // Hintergrundbilder (Lage der linken oberen Ecke + Bildbreite; Bildpixel-Angaben bleiben), Schnittlagen
+    for (const key of ['rproImgSide', 'rproImgTop', 'rproImgFront']) sc(state.cfg[key], ['len', 'x', 'y']);
+    if (has(state.cfg.rproCutX)) state.cfg.rproCutX = r2(+state.cfg.rproCutX * f);
+    sc(state.cfg.rproCut, ['py', 'pz']);
+    // Folgereiter: Antrieb/3D-Druck liegen im Verlauf dieses Reiters; Spanten-Bausatz/Schnittspanten haben den gemeinsamen
+    // Verlauf ihres eigenen Reiters -> dort als Schritt ablegen (Strg+Z im jeweiligen Reiter)
+    for (const M of [window.RproAntrieb, window.RproDruck]) if (M && typeof M.scaleBy === 'function') { try { M.scaleBy(f); } catch (e) { console.warn('Rumpf skalieren', e); } }
+    for (const [M, key] of [[window.RproSpanten, 'rprob'], [window.RproSchnitte, 'rpss']]) {
+      if (!M || typeof M.scaleBy !== 'function' || !state.cfg[key] || typeof state.cfg[key] !== 'object') continue;
+      const before = JSON.parse(JSON.stringify(state.cfg[key]));
+      try { if (M.scaleBy(f) && App.undoRecord) App.undoRecord(key, { [key]: before }); } catch (e) { console.warn('Rumpf skalieren', e); }
+    }
+    hist.touched = true;
+    return true;
+  }
+  // Sprungstellen: das Spantpaar steht immer JG hintereinander (Umriss-Eckpunkte genauso) — nach dem Skalieren wiederherstellen.
+  function jumpGapFix() {
+    const o = outlines(), F = state.cfg.rproFix, lines = [o];
+    if (F && F.snap) lines.push(F.snap);
+    for (const a of formers()) {
+      if (a.jmp !== 'a') continue;
+      const b = jumpPartner(a); if (!b || Math.abs(b.x - (a.x + JG)) < 1e-6) continue;
+      const xb = r2(a.x + JG);
+      for (const L of lines) for (const k of LINES) if (Array.isArray(L[k])) for (const p of L[k]) if (Math.abs(p.x - b.x) < 1e-6) p.x = xb;
+      b.x = xb; if (b.pinBox) b.pinBox.x = xb;
+    }
+  }
+  // Zeilen „maßstäblich skalieren“ (parametrischer Rumpf und Grundkörper): auf neue Länge Nase–Heck oder um einen Faktor
+  let scaleMfg = false;   // Fertigungsmaße mitnehmen (gilt für diese Sitzung)
+  function scaleRows(body, L0, rb, withMfg) {
+    const go = f => {
+      if (!(f > 0) || !isFinite(f) || Math.abs(f - 1) < 1e-6) return;
+      if (f > 20 || f < 0.05) { alert(T('Faktor außerhalb 0,05 … 20 — nicht skaliert.')); return; }
+      if (scaleUniform(f, scaleMfg && withMfg)) {
+        if (App.toast) App.toast(T('Rumpf maßstäblich skaliert') + ': ' + T('Faktor') + ' ' + f.toFixed(4).replace(/\.?0+$/, '') + (L0 > 0 ? ' · ' + T('Länge Nase–Heck') + ' ' + r1(L0) + ' → ' + r1(L0 * f) + ' mm' : ''));
+      }
+      rb();
+    };
+    numRow(body, 'Länge Nase–Heck (mm)', () => r1(L0), v => { if (v > 1 && L0 > 0) go(v / L0); }, { step: 10, min: 1, norender: true, enter: true,
+      hint: 'Neue Länge eintragen: der ganze Rumpf wird maßstäblich vergrößert/verkleinert (Länge, Höhe und Breite um denselben Faktor, Nullpunkt bleibt) — mit Haube, Leitwerk, Tragflächen-/V-Leitwerksanschluss, Rumpfboot, Feinform/Netz, Hintergrundbildern und den Lagen in Antrieb, 3D-Druck, Spanten-Bausatz und Schnittspanten. Kaufteile (Motor, Akkus, Rohre, Servos) behalten ihre Maße. Strg+Z geht zurück.' });
+    numRow(body, 'Faktor (1 = unverändert)', () => 1, v => go(v), { step: 0.05, min: 0.05, max: 20, norender: true, enter: true,
+      hint: 'Um einen Faktor skalieren, z. B. 1,25 = 25 % größer (Maßstab 1:5 → 1:4), 0,8 = 20 % kleiner. Jede Eingabe wirkt auf den aktuellen Stand.' });
+    if (withMfg) boolRow(body, 'Fertigungsmaße mitskalieren', () => scaleMfg, v => { scaleMfg = !!v; },
+      'Aus (Standard): Haubenstärke, Sicke, Haubenrahmen, Spiel, Rohr-Wandstärke und Steckungsbohrungen (Ø, Tiefe) bleiben — sie hängen am Werkstoff, nicht an der Größe. Ein: auch diese Maße mit dem Faktor.');
+  }
   // Eigene Spantansicht ein/aus. Beim ersten Einschalten startet der Spant mit dem aktuellen gemeinsamen Zoom.
   function setOwn(f, on) {
     if (on && !f.own && !f.view) { const cur = cam2.sec; f.own = true; f.view = Object.assign({}, cur); return; }
@@ -8703,8 +10523,9 @@
   function rproSidebar(side) {
     const rr = () => refresh();
     const rb = () => { buildSidebar(); draw(); };   // die Seitenleiste baut das Modell selbst neu (unten)
+    if (baseOn()) { baseSidebar(side, rb); return; }
     // Modell immer frisch, sonst zeigt die Spantliste interpolierte Werte eines veralteten Stands
-    if (state.activeTab === 'rpro' || !model || !model.P) build();
+    if ((state.activeTab === 'rpro' || !model || !model.P) && !modelFresh()) build();
     buildCutPanel();   // Schnittansicht: Bedienfeld liegt im Ansichtsfenster (links unten)
     const o = outlines(), fr = formers(), sel = selIdx();
     const G = {};   // Gruppen erst sammeln, unten in Arbeitsreihenfolge einhängen
@@ -8720,10 +10541,47 @@
     if (model && model.bounds) {
       const L0 = o.top[o.top.length - 1].x - o.top[0].x, bmn = model.bounds.mn, bmx = model.bounds.mx;
       let hMax = 0, wMax = 0; for (let q = 0; q <= 100; q++) { const b = boxAt(model, model.x0 + (model.x1 - model.x0) * q / 100); hMax = Math.max(hMax, b.h); wMax = Math.max(wMax, b.w * 2); }
-      numRow(g0.body, 'Länge Nase–Heck (mm)', () => r1(L0), v => { if (v > 1 && L0 > 0) { scaleAll(v / L0, 1, 1); rb(); } }, { step: 10, min: 1, norender: true, enter: true, hint: 'Neuer Wert skaliert den Rumpf in X (Umrisse und Spantlagen).' });
+      subhead(g0.body, 'Maßstäblich skalieren (alle Achsen)');
+      scaleRows(g0.body, L0, rb, true);
+      subhead(g0.body, 'Einzeln strecken (nur eine Achse)');
+      numRow(g0.body, 'Länge Nase–Heck, nur X (mm)', () => r1(L0), v => { if (v > 1 && L0 > 0) { scaleAll(v / L0, 1, 1); rb(); } }, { step: 10, min: 1, norender: true, enter: true, hint: 'Neuer Wert streckt den Rumpf nur in X (Umrisse und Spantlagen); Höhe, Breite und Anbauten bleiben.' });
       numRow(g0.body, 'Größte Höhe (mm)', () => r1(hMax), v => { if (v > 0 && hMax > 0) { scaleAll(1, v / hMax, 1); rb(); } }, { step: 5, min: 1, norender: true, enter: true, hint: 'Skaliert alle Y-Werte (Ober-/Unterkante, breiteste Stelle, Eckradien Y).' });
       numRow(g0.body, 'Größte Breite (mm)', () => r1(wMax), v => { if (v > 0 && wMax > 0) { scaleAll(1, 1, v / wMax); rb(); } }, { step: 5, min: 1, norender: true, enter: true, hint: 'Skaliert alle Z-Werte (Breite, Eckradien X).' });
       hint(g0.body, T('Außenmaße inkl. Anbauten:') + ' ' + (bmx[0] - bmn[0]).toFixed(0) + ' × ' + (bmx[1] - bmn[1]).toFixed(0) + ' × ' + (bmx[2] - bmn[2]).toFixed(0) + ' mm');
+    }
+
+    // --- Feinform (Netz) -------------------------------------------------------------
+    const fcfg = fineCfg();
+    if (fcfg) {
+      const gf = grp('Feinform (Netz)', true, 'rpro', { key: 'rproFineGrp' }); G.fine = gf.g;
+      hint(gf.body, 'Dieser Rumpf stammt aus einem Netz: Umrisse, Spanten und Seitenleitwerk sind die eingepasste Grundform, die Feinform ist der Rest bis zum Netz. Unbearbeitet ist der Rumpf genau das Netz. Änderungen an Umrissen, Spanten und Leitwerk nehmen die Feinform mit: sie wird mit der Länge gestreckt und je Querschnitt mitverschoben (Leitwerk: mit der Tiefe skaliert). In ausgeblendeten Bereichen gilt nur die Grundform, zu den Rändern hin weich überblendet.');
+      const fz = model && model.fine;
+      if (model && model.fineErr) hint(gf.body, '⚠ ' + model.fineErr).id = 'rproFineErr';
+      else if (fz) {
+        const d = fz.d, pr = d.pr, st = d.st, fr = d.fin;
+        hint(gf.body, (fcfg.name ? '„' + fcfg.name + '“ · ' : '') + st.nF + ' ' + T('Dreiecke (halbe Seite)') + ' · ' + pr.K + ' ' + T('Punkte je Querschnitt') + ' · ' + pr.xs.length + ' ' + T('Spalten') + ' · ' + T('Netzschnitte genau auf') + ' ' + Math.max(pr.err, pr.errRes).toFixed(3) + ' mm').id = 'rproFineStat';
+        hint(gf.body, T('Grundform') + ': ' + (fcfg.fit.fr || []).length + ' ' + T('Spanten') + (fcfg.stat && fcfg.stat.dev != null ? ', ' + T('größte Abweichung zum Netz') + ' ' + (+fcfg.stat.dev).toFixed(1) + ' mm' : '')          + (fr ? ' · ' + T('Leitwerk: Rest Umriss bis') + ' ' + fr.eMax.toFixed(2) + ' mm, ' + T('Dicke bis') + ' ' + fr.rMax.toFixed(2) + ' mm' : '')          + (model.dMax != null && fz.bodyOn ? ' · ' + (model.dMax > 0.005 ? T('Änderungen verschieben bis') + ' ' + model.dMax.toFixed(2) + ' mm' : T('unverändert: Form = Netz')) : '')).id = 'rproFineAcc';
+      }
+      boolRow(gf.body, 'Feinform Rumpf', () => fcfg.on !== false, v => { fcfg.on = v; rb(); }, 'Aus: der Rumpf ist nur die Grundform (Umrisse + Spanten) — zum Vergleich oder um die Grundform zu glätten.');
+      if (fcfg.cut && fcfg.fit && fcfg.fit.fin) boolRow(gf.body, 'Feinform Leitwerk', () => fcfg.finOn !== false, v => { fcfg.finOn = v; rb(); }, 'Aus: das Seitenleitwerk ist nur der freie Umriss mit dem gemittelten Profil.');
+      if (fcfg.on !== false) {
+        numRow(gf.body, 'Parametrisch bis X (mm ab Rumpfspitze)', () => r1(+fcfg.parTo || 0), v => { fcfg.parTo = Math.max(0, v); rb(); }, { step: 10, min: 0, norender: true, enter: true, hint: 'Von der Rumpfspitze bis hierher besteht der Rumpf nur aus der Grundform (Umrisse + Spanten, glatt), dahinter aus Freiformflächen (Grundform + Feinform aus dem Netz). 0 = überall Freiform. In der Seiten- und Draufsicht als gestrichelte Linie.' });
+        numRow(gf.body, 'Übergang zur Freiform (mm)', () => r1(fcfg.parR != null ? +fcfg.parR : 40), v => { fcfg.parR = Math.max(0, v); rb(); }, { step: 5, min: 0, norender: true, enter: true, hint: 'Länge hinter „Parametrisch bis X“, über die die Feinform weich eingeblendet wird. 0 = Stufe genau an der Grenze.' });
+      }
+      subhead(gf.body, 'Bereiche nur Grundform');
+      const ft = tbl(gf.body);
+      { const tr = document.createElement('tr'); tr.innerHTML = '<th style="width:18px">#</th><th>' + T('von X') + '</th><th>' + T('bis X') + '</th><th title="' + T('weiche Überblendung zur Feinform an beiden Rändern (mm)') + '">' + T('Übergang') + '</th>'; ft.appendChild(tr); }
+      fcfg.hide.forEach((h, k) => {
+        const tr = document.createElement('tr'), td0 = document.createElement('td'); td0.textContent = k + 1; tr.appendChild(td0);
+        for (const key of ['x0', 'x1', 'r']) { const td = document.createElement('td'); td.appendChild(cellInp(r1(+h[key] || 0), v => { h[key] = key === 'r' ? Math.max(0, v) : v; rb(); })); tr.appendChild(td); }
+        ft.appendChild(tr);
+      });
+      const fb1 = miniBar(gf.body);
+      fb1.appendChild(mkMini(T('+ Bereich (am gewählten Spant)'), () => { const L0 = model ? model.x1 - model.x0 : 1000, x = fr[selIdx()] ? fr[selIdx()].x : (model ? (model.x0 + model.x1) / 2 : 0); fcfg.hide.push({ x0: r1(x - 0.05 * L0), x1: r1(x + 0.05 * L0), r: r1(0.05 * L0) }); rb(); }));
+      if (fcfg.hide.length) fb1.appendChild(mkMini(T('− letzten Bereich'), () => { fcfg.hide.pop(); rb(); }));
+      const fb2 = miniBar(gf.body);
+      fb2.appendChild(mkMini(T('Zurück zum Grundkörper'), () => { if (!confirm(T('Zurück zum Grundkörper (Netz 1:1 mit Korrekturen)? Änderungen an Umrissen, Spanten und Leitwerk gelten dort nicht. Strg+Z geht zurück.'))) return; fineToBase(); rb(); })).title = T('Der Rumpf ist wieder das Netz selbst, bearbeitet über Korrekturen (Stand vor der Umwandlung).');
+      fb2.appendChild(mkMini(T('Feinform entfernen'), () => { if (!confirm(T('Feinform entfernen? Der Rumpf ist danach nur die Grundform (Umrisse + Spanten, Leitwerk mit gemitteltem Profil); das Netz wird nicht mehr gespeichert. Strg+Z geht zurück.'))) return; state.cfg.rproFine = null; fineMemo = null; rb(); }));
     }
 
     // --- Fixieren ----------------------------------------------------------------------
@@ -8783,7 +10641,7 @@
     hint(gk.body, 'Krümmungskamm: Zähne senkrecht zur Linie, Länge = Krümmung. Eine gute Linie hat eine ruhige, stetige Hüllkurve; Sprünge im Kamm = Krümmungssprung, Kamm wechselt die Seite = Wendepunkt (gelber Ring). Gilt für die Umrisse in Seiten-/Draufsicht und für den Querschnitt in der Spantansicht.');
     boolRow(gk.body, 'Krümmungskamm und Wendepunkte zeigen', () => !!C('rproComb'), v => { S('rproComb', v); draw(); });
     numRow(gk.body, 'Kammlänge (px)', () => C('rproCombLen'), v => { S('rproCombLen', clamp(v, 5, 300)); draw(); }, { step: 5, min: 5, max: 300, norender: true });
-    selectRow(gk.body, '3D-Analyse', [['off', 'aus'], ['curv', 'Längskrümmung farbig (rot = gewölbt, blau = hohl)'], ['zebra', 'Zebra (Reflexionsstreifen)']], () => C('rproAna'), v => { S('rproAna', v); draw(); },
+    selectRow(gk.body, '3D-Analyse', [['off', 'aus'], ['curv', 'Längskrümmung farbig (rot = gewölbt, blau = hohl)'], ['zebra', 'Zebra (Reflexionsstreifen)']].concat(model && model.fine && model.devMesh ? [['dev', 'Abweichung zum Netz (rot = außen, blau = innen)']] : []), () => C('rproAna'), v => { S('rproAna', v); draw(); },
       'Längskrümmung: jede Längslinie der Fläche farbig nach ihrer Krümmung in Rumpfrichtung — ein blauer Fleck auf einem sonst roten Rumpf ist eine Delle (Wendepunkte). Zebra: Lichtstreifen wie auf lackierter Oberfläche; Knicke in den Streifen zeigen Krümmungssprünge, Streifen mit Versatz Tangentensprünge. Nur in der WebGL-Darstellung (fein/flach).');
     if (model && model.L) hint(gk.body, combInfo(['top', 'bot', 'w']));
 
@@ -9087,20 +10945,210 @@
     miniBar(x.body).appendChild(mkMini(T('Form als STL…'), exportMold));
     hint(x.body, 'Formen enthalten die eingerechneten Anbauten (Tragflächenübergang, Seitenleitwerk). Hinterschneidungen werden nicht geprüft.');
     // Arbeitsreihenfolge: Vorlagen → Hintergrundbild → Umrisse → Spanten → Anbauten (Rumpfboot zuletzt) → Ansicht/Analyse → Export
-    for (const el of [g0.g, G.img, g1.g, g2.g, G.sp, gfx.g, G.kh, G.wing, G.fin, G.vt, G.boom, q.g, gk.g, G.cut, x.g]) if (el) side.appendChild(el);
+    if (window.RproAntrieb) try { G.drv = RproAntrieb.sidebar(); } catch (e) { drvErr(e); }
+    if (window.RproDruck) try { G.prn = RproDruck.sidebar(); } catch (e) { drvErr(e); }
+    for (const el of [g0.g, G.fine, G.img, g1.g, g2.g, G.sp, gfx.g, G.kh, G.wing, G.fin, G.vt, G.boom, G.drv, G.prn, q.g, gk.g, G.cut, x.g]) if (el) side.appendChild(el);
+  }
+
+  // ---- Seitenleiste im Grundkörper-Modus -------------------------------------------------------------
+  function baseSidebar(side, rb) {
+    if ((state.activeTab === 'rpro' || !model || !model.base || model.light) && !modelFresh()) build();   // eben gebaut (build(); buildSidebar()): nicht doppelt
+    buildCutPanel();
+    const e = bedNorm(BED()), bd = model && model.bd, pr = bd && bd.pr, D = bd && bd.D, s = bSel(), G = [];
+    const tdIn = (tr, val, fn, title) => { const td = document.createElement('td'); td.appendChild(cellInp(val, fn, title ? { title: T(title) } : null)); tr.appendChild(td); return td; };
+    const head = (t, cols) => { const tr = document.createElement('tr'); tr.innerHTML = cols.map(c => '<th' + (c[1] ? ' style="width:' + c[1] + '"' : '') + (c[2] ? ' title="' + T(c[2]) + '"' : '') + '>' + T(c[0]) + '</th>').join(''); t.appendChild(tr); };
+
+    // --- Grundkörper ---
+    const g0 = grp('Grundkörper (Netz 1:1)', true, 'rpro', { key: 'rproBase' }); G.push(g0.g);
+    hint(g0.body, 'Der Rumpf ist das übernommene Netz selbst — ohne Korrektur formgleich mit dem Original (Querschnitte exakt aus dem Netz geschnitten). Geändert wird über Korrekturen: Umriss-Korrekturen (Oberkante, Unterkante, halbe Breite, Dickenlinie) in Seiten- und Draufsicht, Spant-Korrekturen in der Spantansicht. Spantlagen sind zugleich die Spanten für „Rumpf Spanten", Formenbau und Spantkonturen. Anbauten (Tragflächenübergang, Leitwerk, Haube) stecken im Netz; die Anbauten-Gruppen des parametrischen Rumpfs gelten hier nicht.');
+    if (model && model.err) hint(g0.body, '⚠ ' + model.err).id = 'rproBErr';   // mit id: bleibt bei eingeklappten Beschreibungen sichtbar
+    if (pr && D) {
+      // Größtmaße des aktuellen Rumpfs (mit Korrekturen): Maßstab wirkt linear auf Netz und Korrekturen, so trifft die Eingabe genau
+      let hMax = 0, wMax = 0; const Gm = model.G;
+      if (Gm && Gm.length) for (let b = 0; b < Gm[0].length; b++) { let y0 = Infinity, y1 = -Infinity, z1 = 0; for (let a = 0; a < Gm.length; a++) { const q = Gm[a][b]; if (q[1] < y0) y0 = q[1]; if (q[1] > y1) y1 = q[1]; if (q[2] > z1) z1 = q[2]; } hMax = Math.max(hMax, y1 - y0); wMax = Math.max(wMax, 2 * z1); }
+      else for (let i = 0; i < pr.xs.length; i++) { hMax = Math.max(hMax, (pr.top[i] - pr.bot[i]) * D.sy); wMax = Math.max(wMax, 2 * pr.w[i] * D.sz); }
+      hint(g0.body, (e.name ? '„' + e.name + '“ · ' : '') + bd.st.nF + ' ' + T('Dreiecke (halbe Seite)') + ' · ' + pr.K + ' ' + T('Punkte je Querschnitt') + ' · ' + pr.xs.length + ' ' + T('Spalten') + (model.XS ? ' (+' + (model.XS.length - pr.xs.length) + ' ' + T('für Korrekturen') + ')' : '')).id = 'rproBStat';
+      hint(g0.body, baseHalfInfo(pr)).id = 'rproBAcc';
+      selectRow(g0.body, 'Genauigkeit der Querschnitte', [['0.005', '0,005 mm'], ['0.01', '0,01 mm'], ['0.02', '0,02 mm (empfohlen)'], ['0.05', '0,05 mm'], ['0.1', '0,1 mm'], ['0.2', '0,2 mm']], () => String(e.tol), v => { e.tol = +v; rb(); },
+        'Größte erlaubte Abweichung des Rumpfs vom Netz: so viele Punkte je Querschnitt und so viele Querschnitte (dichter, wo sich die Form schnell ändert), bis sie eingehalten ist. Feiner = mehr Dreiecke, langsamer. Die Facettierung des Netzes selbst bleibt — genauer als das Netz wird der Rumpf nicht.');
+      const L0 = D.x1 - D.x0;
+      subhead(g0.body, 'Maßstäblich skalieren (alle Achsen)');
+      scaleRows(g0.body, L0, rb, false);
+      subhead(g0.body, 'Einzeln strecken (nur eine Achse)');
+      numRow(g0.body, 'Größte Höhe (mm)', () => r1(hMax), v => { if (v > 0 && hMax > 0) { bScale(1, v / hMax, 1); rb(); } }, { step: 5, min: 1, norender: true });
+      numRow(g0.body, 'Größte Breite (mm)', () => r1(wMax), v => { if (v > 0 && wMax > 0) { bScale(1, 1, v / wMax); rb(); } }, { step: 5, min: 1, norender: true });
+      if (Math.abs(e.sc.x - 1) + Math.abs(e.sc.y - 1) + Math.abs(e.sc.z - 1) > 1e-9) hint(g0.body, T('Maßstab gegenüber dem Netz') + ': X ' + (e.sc.x * 100).toFixed(1) + ' % · Y ' + (e.sc.y * 100).toFixed(1) + ' % · Z ' + (e.sc.z * 100).toFixed(1) + ' %').id = 'rproBScale';
+    }
+    const b0 = miniBar(g0.body);
+    b0.appendChild(mkMini(T('Alle Korrekturen zurücksetzen'), () => { if (!confirm(T('Alle Umriss- und Spant-Korrekturen löschen (Spantlagen bleiben)?'))) return; for (const k of BLINES) e.out[k] = []; for (const f of e.fr) f.pts = []; bSelSet({ t: '' }); rb(); }));
+    b0.appendChild(mkMini(T('In Grundform + Feinform umwandeln…'), () => openConvert('fine'))).title = T('Parametrischer Rumpf ohne Qualitätsverlust: Umrisse und wenige Spanten werden eingepasst (Grundform), ein Seitenleitwerk im Netz wird erkannt, abgetrennt und als freier Umriss mit Profil aus dem Netz eingepasst. Der Rest bis zum Netz bleibt als Feinform erhalten: unbearbeitet ist der Rumpf genau das Netz, Änderungen an Umrissen, Spanten und Leitwerk nehmen die Feinform mit. Strg+Z geht zurück.') + ' ' + T('Im Dialog wählbar: ganzer Rumpf parametrisch, vorne bis X parametrisch mit Freiform dahinter, oder überall Freiform.');
+    b0.appendChild(mkMini(T('In parametrischen Rumpf umwandeln…'), () => openConvert('par'))).title = T('Leitet aus dem aktuellen Rumpf (mit Korrekturen) Umrisse und Spanten ab — wie „An Rumpf übergeben" in der 3D-Bearbeitung. Das ist eine Näherung (Spline-Umrisse, wenige Spanten); danach gelten alle Werkzeuge des parametrischen Rumpfs (Anbauten, Haube, Rumpfboot). Strg+Z geht zurück.') + ' ' + T('Im Dialog wählbar: ganzer Rumpf parametrisch, vorne bis X parametrisch mit Freiform dahinter, oder überall Freiform.');
+    b0.appendChild(mkMini(T('Grundkörper entfernen'), () => { if (!confirm(T('Grundkörper entfernen und zum parametrischen Rumpf (Umrisse + Spanten) zurückkehren? Strg+Z holt ihn zurück.'))) return; state.cfg.rproBaseEd = null; S('rproBSel', null); rb(); }));
+
+    // --- Umriss-Korrekturen ---
+    const g1 = grp('Umriss-Korrekturen', true, 'rpro', { key: 'rproBOut' }); G.push(g1.g);
+    hint(g1.body, 'Verschiebung einer Linie an der Stelle X um Δ, weich auslaufend über den Bereich davor/dahinter (krümmungsstetig). Überdecken sich Bereiche benachbarter Korrekturen, laufen sie als eine glatte Kurve durch alle Punkte. Der Querschnitt folgt: oberhalb der Dickenlinie mit der Oberkante, darunter mit der Unterkante, die Breite gestreckt. Doppelklick auf eine Linie in der Seiten- bzw. Draufsicht fügt eine Korrektur ein (Form bleibt), Kreis ziehen = Lage und Betrag, Dreiecke = Bereich.');
+    const cur = s.t === 'k' ? s.line : s.ln || (C('rproView') === 'top' ? 'w' : 'top');
+    selectRow(g1.body, 'Linie', BLINES.map(k => [k, T(BLINE_NAME[k]) + (e.out[k].length ? ' (' + e.out[k].length + ')' : '')]), () => cur, v => { bSelSet(e.out[v].length ? { t: 'k', line: v, k: 0 } : { t: '', ln: v }); S('rproView', v === 'w' ? 'top' : 'side'); rb(); });
+    const t1 = tbl(g1.body);
+    head(t1, [['#', '18px'], ['X'], ['Δ (mm)'], ['Bereich vor', '', 'Einflussbereich vor der Stelle (mm)'], ['dahinter', '', 'Einflussbereich hinter der Stelle (mm)']]);
+    e.out[cur].forEach((q, k) => {
+      const tr = document.createElement('tr'); if (s.t === 'k' && s.line === cur && s.k === k) tr.style.background = 'rgba(90,169,255,.18)';
+      const td0 = document.createElement('td'); td0.textContent = k + 1; td0.style.cursor = 'pointer'; td0.onclick = () => { bSelSet({ t: 'k', line: cur, k }); rb(); }; tr.appendChild(td0);
+      tdIn(tr, r2(q.x), v => { q.x = D ? clamp(v, D.x0, D.x1) : v; bSortLine(cur, q); rb(); });
+      tdIn(tr, r3(q.d), v => { q.d = v; bSelSet({ t: 'k', line: cur, k }); rb(); });
+      tdIn(tr, r1(q.rl), v => { q.rl = Math.max(1, v); rb(); });
+      tdIn(tr, r1(q.rr), v => { q.rr = Math.max(1, v); rb(); });
+      t1.appendChild(tr);
+    });
+    const b1 = miniBar(g1.body);
+    b1.appendChild(mkMini(T('+ Korrektur (Rumpfmitte)'), () => { if (D) { bInsertKnot(cur, (D.x0 + D.x1) / 2); rb(); } }));
+    b1.appendChild(mkMini(T('− gewählte'), () => { if (s.t === 'k' && bDelete(s)) rb(); }));
+    b1.appendChild(mkMini(T('Linie zurücksetzen'), () => { e.out[cur] = []; bSelSet({ t: '' }); rb(); }));
+
+    // --- Spantlagen & Spant-Korrekturen ---
+    const g2 = grp(T('Spantlagen & Spant-Korrekturen') + ' (' + e.fr.length + ')', true, 'rpro', { key: 'rproBFr' }); G.push(g2.g);
+    hint(g2.body, 'Spantlagen sind die Spanten für Bausatz, Formen und Spantkonturen. In der Spantansicht lässt sich der Querschnitt an einer Spantlage verformen: Doppelklick auf die Kontur setzt einen Punkt, Ziehen verschiebt ihn (Δy, Δz), der Bereich längs des Umfangs (Rauten) bestimmt, wie weit die Verformung reicht. Längs X wird sie über den Bereich der Spantlage überblendet; Spantlagen ohne Punkte bleiben unverändert und begrenzen die Überblendung. Doppelklick neben die Umrisse in Seiten-/Draufsicht = neue Spantlage.');
+    if (D) {
+      numRow(g2.body, 'Anzahl zum Verteilen', () => bFrN, v => { bFrN = clamp(Math.round(v), 1, 200); }, { int: true, min: 1, max: 200, norender: true });
+      miniBar(g2.body).appendChild(mkMini(T('Spantlagen gleichmäßig verteilen'), () => {
+        const n = bFrN;
+        const keep = e.fr.filter(f => f.pts.length), L = D.x1 - D.x0, rr0 = r1(0.08 * L);
+        for (let i = 0; i < n; i++) { const x = D.x0 + L * (i + 0.5) / n; if (!keep.some(f => Math.abs(f.x - x) < 0.3 * L / n)) keep.push({ x: r2(x), rl: rr0, rr: rr0, pts: [] }); }
+        e.fr = keep.sort((a, b) => a.x - b.x); S('rproBSel', { t: '', fi: 0 }); rb();
+      })).title = T('Ersetzt alle Spantlagen ohne Punkte durch gleichmäßig verteilte; Spantlagen mit Korrektur bleiben.');
+    }
+    const t2 = tbl(g2.body);
+    head(t2, [['#', '22px'], ['X'], ['Bereich vor', '', 'Überblendung der Spant-Korrektur vor der Spantlage (mm)'], ['dahinter', '', 'Überblendung hinter der Spantlage (mm)'], ['Pkt', '26px', 'Punkte der Spant-Korrektur']]);
+    e.fr.forEach((f, i) => {
+      const tr = document.createElement('tr'); if (s.fi === i) tr.style.background = 'rgba(255,120,120,.15)';
+      const td0 = document.createElement('td'); td0.textContent = i + 1; td0.style.cursor = 'pointer'; td0.onclick = () => { bSelSet({ t: 'f', i, fi: i }); rb(); }; tr.appendChild(td0);
+      tdIn(tr, r2(f.x), v => { f.x = D ? clamp(v, D.x0, D.x1) : v; bSortFr(f); rb(); });
+      tdIn(tr, r1(f.rl), v => { f.rl = Math.max(1, v); rb(); });
+      tdIn(tr, r1(f.rr), v => { f.rr = Math.max(1, v); rb(); });
+      const tdn = document.createElement('td'); tdn.textContent = f.pts.length || '–'; tdn.style.textAlign = 'center'; tr.appendChild(tdn);
+      t2.appendChild(tr);
+    });
+    const b2 = miniBar(g2.body);
+    b2.appendChild(mkMini(T('+ Spantlage (Mitte)'), () => { if (D) { bInsertFr((D.x0 + D.x1) / 2); rb(); } }));
+    if (s.fi >= 0) {
+      const f = e.fr[s.fi];
+      b2.appendChild(mkMini(T('− gewählte'), () => { if (bDelete({ t: 'f', i: s.fi })) rb(); }));
+      b2.appendChild(mkMini(T('Spantansicht'), () => { S('rproView', 'sec'); rb(); }));
+      subhead(g2.body, T('Spantlage') + ' ' + (s.fi + 1) + ' — ' + T('Punkte der Spant-Korrektur'));
+      const t3 = tbl(g2.body);
+      head(t3, [['#', '18px'], ['Lage %', '', 'Lage längs des Umfangs: 0 = Oberkante, 100 = Unterkante (Bogenlänge des Originals)'], ['Δy'], ['Δz'], ['Bereich %', '', 'Reichweite längs des Umfangs (± % des Umfangs)']]);
+      f.pts.forEach((p, k) => {
+        const tr = document.createElement('tr'); if (s.t === 'p' && s.k === k) tr.style.background = 'rgba(255,210,122,.18)';
+        const td0 = document.createElement('td'); td0.textContent = k + 1; td0.style.cursor = 'pointer'; td0.onclick = () => { bSelSet({ t: 'p', i: s.fi, k, fi: s.fi }); rb(); }; tr.appendChild(td0);
+        tdIn(tr, r2(p.s * 100), v => { p.s = clamp(v / 100, 0, 1); f.pts.sort((a, b) => a.s - b.s); bSelSet({ t: 'p', i: s.fi, k: f.pts.indexOf(p), fi: s.fi }); rb(); });
+        tdIn(tr, r3(p.dy), v => { p.dy = v; rb(); });
+        tdIn(tr, r3(p.dz), v => { p.dz = v; rb(); }, 'An Ober-/Unterkante (0 % / 100 %) nur Δy');
+        tdIn(tr, r2(p.r * 100), v => { p.r = clamp(v / 100, 0.005, 1); rb(); });
+        t3.appendChild(tr);
+      });
+      const b3 = miniBar(g2.body);
+      b3.appendChild(mkMini(T('+ Punkt'), () => { const a = f.pts.map(p => p.s).concat([0, 1]).sort((p, q) => p - q); let j = 0; for (let i = 0; i + 1 < a.length; i++) if (a[i + 1] - a[i] > a[j + 1] - a[j]) j = i; bInsertPt(s.fi, (a[j] + a[j + 1]) / 2); S('rproView', 'sec'); rb(); }));
+      b3.appendChild(mkMini(T('− gewählter Punkt'), () => { if (s.t === 'p' && bDelete(s)) rb(); }));
+      b3.appendChild(mkMini(T('Punkte löschen'), () => { f.pts = []; bSelSet({ t: 'f', i: s.fi, fi: s.fi }); rb(); }));
+    }
+
+    // --- Anzeige & Analyse ---
+    const q = grp('Anzeige & Analyse', false, 'rpro', { key: 'rproBView' }); G.push(q.g);
+    selectRow(q.body, 'Darstellung', [['fine', 'fein (glatt, Glanz)'], ['flat', 'flach (Facetten)'], ['wire', 'Drahtmodell (verdeckte Kanten weg)'], ['2d', 'kompatibel (ohne WebGL)']], () => renderMode(), v => { S('rproRender', v); draw(); });
+    selectRow(q.body, '3D-Analyse', [['off', 'aus'], ['dev', 'Abweichung zum Original (rot = außen, blau = innen)'], ['curv', 'Längskrümmung farbig (rot = gewölbt, blau = hohl)'], ['zebra', 'Zebra (Reflexionsstreifen)']], () => C('rproAna'), v => { S('rproAna', v); draw(); },
+      'Abweichung: wie weit die Korrekturen den Rumpf gegenüber dem übernommenen Netz verschieben (je Gitterpunkt, senkrecht zur Fläche gewertet). Ohne Korrektur ist alles weiß.');
+    colorRow(q.body, 'Farbe Rumpf', 'rproColBody');
+    boolRow(q.body, 'Spantlagen in 3D zeigen', () => C('rproShowSt'), v => { S('rproShowSt', v); draw(); });
+
+    if (C('rproView') === 'cut') {
+      const c = grp('Schnitt', true, 'rpro', { key: 'rproCutGrp' }); G.push(c.g);
+      hint(c.body, 'Ebene, Lage und Darstellung im Bedienfeld links unten im Ansichtsfenster.');
+      const bb = miniBar(c.body);
+      if (s.fi >= 0) bb.appendChild(mkMini(T('Zur gewählten Spantlage'), () => { const cq = CUT(); cq.axis = 'x'; cq.a1 = 0; cq.a2 = 0; S('rproCutX', e.fr[s.fi].x); rb(); }));
+      bb.appendChild(mkMini(T('Schnitt als DXF…'), exportCutDxf));
+    }
+    // --- Export ---
+    const x = grp('Export', false, 'rpro', { key: 'Rumpf: Export' }); G.push(x.g);
+    selectRow(x.body, 'Achsen im STL (ganzer Rumpf)', [['z', 'Z hoch (Druck / Fräse)'], ['y', 'Y hoch (wie im Programm)']], () => C('rproUp'), v => { S('rproUp', v); });
+    const eb = miniBar(x.body);
+    eb.appendChild(mkMini(T('Rumpf als STL…'), exportStl));
+    eb.appendChild(mkMini(T('Spantkonturen als DXF…'), exportAllSectionsDxf));
+    hint(x.body, 'Spantkonturen: Außenkontur an jeder Spantlage. Bausatz, Formen und Schnittspanten in den Reitern „Rumpf Spanten", „Rumpf Formenbau" und „Rumpf Schnittspanten".');
+    if (window.RproAntrieb) try { const gd = RproAntrieb.sidebar(); if (gd) G.push(gd); } catch (e) { drvErr(e); }
+    if (window.RproDruck) try { const gp = RproDruck.sidebar(); if (gp) G.push(gp); } catch (e) { drvErr(e); }
+    for (const g of G) side.appendChild(g);
+  }
+  let bFrN = 8;   // Seitenleiste: Anzahl Spantlagen zum Verteilen
+  // Aktuellen Rumpf (mit Korrekturen) in Umrisse + Spanten umwandeln — Näherung über fromMesh, danach parametrisch
+  function baseToParam(opt) {
+    if (model && model.base) needMesh();
+    if (!model || !model.base || !model.mesh) { alert(T('Kein Grundkörper.')); return; }
+    if (!(opt && opt.direct) && !confirm(T('In einen parametrischen Rumpf (Umrisse + Spanten) umwandeln? Das ist eine Näherung des Netzes; Umrisse und Spanten werden ersetzt. Strg+Z geht zurück.'))) return;
+    const v = model.mesh.v, e = BED(), keep = JSON.stringify(e);
+    let rep;
+    try { state.cfg.rproBaseEd = null; rep = fromMesh(v, { len: 'x', up: 'y', upSign: 1, nose: 'min', smFr: opt && +opt.smFr || 0, smOut: opt && +opt.smOut || 0 }); }
+    catch (err) { state.cfg.rproBaseEd = JSON.parse(keep); alert(T('Umwandlung fehlgeschlagen: ') + T(err && err.message || String(err))); return; }
+    hist.touched = true; S('rproBSel', null); buildSidebar(); build(); draw();
+    setTimeout(() => alert(T('Umgewandelt: Länge ') + rep.len + ' mm, ' + rep.nFr + T(' Spanten, größte Abweichung Rumpf ') + rep.dev.toFixed(1) + ' mm.' + smoothTxt(rep)), 50);
+  }
+  // Netz als Grundkörper übernehmen (3D-Bearbeitung). soup: Dreiecke (x,y,z je Ecke) in beliebiger Lage; opt wie fromMesh
+  // (len/up/upSign/nose) + side (1 | −1: welche Hälfte zählt) + name. Bericht zurück; der Rumpf ist danach das Netz.
+  function setBase(soup, opt) {
+    opt = opt || {};
+    if (!RPB()) throw new Error(T('Grundkörper: rpbase.js fehlt in dieser Ausgabe.'));
+    const F = meshFrame(soup, opt), W = F.toLocal(soup), side = +opt.side === -1 ? -1 : 1;
+    const frame = { L: F.L, U: F.U, S: F.S, us: F.us, zc: F.zc, noseMin: F.noseMin, l0: F.mn[F.L], l1: F.mx[F.L] };
+    const st = RPB().create(W, { side, name: opt.name || '', frame });
+    const pr = RPB().prepare(st, { tol: 0.02 });   // prüft zugleich, ob das Netz die Symmetrieebene schneidet
+    baseKeep(st);
+    state.cfg.rproMeshFrame = frame;   // Schnitte aus der 3D-Bearbeitung nutzen genau diese Lage (frameOf)
+    state.cfg.rproBaseEd = { id: st.id, name: st.name || '', side, tol: 0.02, sc: { x: 1, y: 1, z: 1 }, out: { top: [], bot: [], w: [], yw: [] }, fr: [] };
+    S('rproBSel', null); hist.touched = true;   // Übernahme = ein Rückgängig-Schritt (zurück zum bisherigen Rumpf)
+    model = null; buildSidebar();   // Seitenleiste wird beim Reiterwechsel nur gefiltert, nicht neu gebaut
+    return { len: r1((pr.x1 - pr.x0)), K: pr.K, cols: pr.xs.length, err: Math.max(pr.err, pr.errRes), jumps: pr.jumps, jumpX: (pr.jumpAt || []).slice(0, 8).map(j => Math.round(j.x0)).join(', ') + ((pr.jumpAt || []).length > 8 ? ' …' : ''), islands: pr.islands, tri: st.nF,
+      axes: 'XYZ'[F.L] + '/' + 'XYZ'[F.U], noseMin: F.noseMin, zc: r2(F.zc) };
+  }
+  // Projekt: Netz des Grundkörpers mitspeichern (nur wenn er genutzt wird) bzw. nach dem Laden wieder anlegen
+  function baseSerialize() { const st = baseStore() || fineStore(); return st && RPB() ? RPB().serialize(st) : null; }
+  function baseLoad(o) {
+    if (!o || !RPB()) return false;
+    try { const st = RPB().deserialize(o); if (!st) return false; baseKeep(st); return true; } catch (err) { console.warn('Rumpf: Grundkörper nicht ladbar', err); return false; }
   }
 
   // Schnittstelle für „Rumpf Spanten" (rproSpanten.js): Spanten und Querschnitte des aktuellen Modells.
+  // Leitwerk als Tragflächen-Schnitte (für „AVL“): v = Seitenleitwerk von unten nach oben, h = halbes Höhenleitwerk von
+  // innen nach außen; je Schnitt { x (Nase), y (Höhe), z (seitlich), c (Tiefe), xh (Ruderlinie 0..1 oder null) }, pf(s) Profil.
+  function tailSections(n) {
+    const g = model && model.fin, out = { v: null, h: null }; if (!g) return out;
+    const N = Math.max(2, n || 9), S = [];
+    const y0 = g.y0, y1 = g.hl && !g.hl.cross ? Math.min(g.yMax, Math.max(y0 + 1, g.hl.y)) : g.yMax;
+    for (let i = 0; i < N; i++) {
+      const y = y0 + (y1 - y0) * (i === 0 ? 1e-4 : i === N - 1 ? 1 - 1e-4 : i / (N - 1)); let ch = null;
+      try { ch = finChordAt(g, y); } catch (e) { ch = null; }
+      if (ch && ch[1] - ch[0] > 1) S.push({ x: ch[0], y, z: 0, c: ch[1] - ch[0], xh: g.rud ? clamp((g.rud.xh(y) - ch[0]) / (ch[1] - ch[0]), 0.3, 0.95) : null });
+    }
+    if (S.length > 1) out.v = S;
+    const hl = g.hl;
+    if (hl && hl.show && hl.pl && hl.pl.length > 1) {
+      out.h = hl.pl.map(q => ({ x: q.le, y: hl.y, z: q.z, c: q.c, xh: null }));
+      if (out.h[0].z > 1) out.h.unshift(Object.assign({}, out.h[0], { z: 0 }));
+      out.hInc = Math.atan(hl.tanA) * 180 / Math.PI; out.hPf = hl.pf; out.hName = hl.name || '';
+    }
+    out.pf = g.pr || null;
+    return out;
+  }
   function api() {
-    if (!model || !model.P) build();
+    if (!model || (!model.P && !model.base) || model.light || model.lazy) fullBuild();   // andere Reiter brauchen G/Netz voll
     if (!model || model.err || !model.FR) return null;
     return {
       model,
-      formers: () => model.FR.map((f, i) => ({ i, x: f.x, type: f.type, bad: model.bad[i] || '' })).filter(f => !model.boom || f.x <= model.x1 + 1e-6),   // Rumpfboot: nur bis zum Übergang
+      formers: () => model.FR.map((f, i) => ({ i, x: f.x, type: f.type, bad: (model.bad && model.bad[i]) || '' })).filter(f => !model.boom || f.x <= model.x1 + 1e-6),   // Rumpfboot: nur bis zum Übergang
       bodyHalf: x => bodyHalf(model, x),          // [[y,z],…] oben -> unten, nur Rumpf
       fullHalf: x => halfAt(model, x).map(q => [q[0], q[1]]),   // inkl. Anbauten
       box: x => boxAt(model, x),
       outline: (line, x) => lineAt(model.L[line], x),
+      tail: tailSections,                         // Leitwerk als Schnitte (AVL)
       // Kabinenhaube (z. B. für „Decals"): Farbe, Schnittlinie [[x,y],…], Höhenabschnitte der Haube je Schnitt x
       canopy: model.kh && model.kh.N ? { col: colOf(4), line: model.kh.N, x0: model.kh.x0, x1: model.kh.x1, spans: model.kh.spans, sd: model.kh.sd, sicke: sicke(), glass: Math.max(0, +KH().glass || 0), frame: frameApi() } : null,
       // Rumpfboot + Leitwerksrohr (für den Wickeldorn im Reiter „Rumpf Formenbau"): Achse ab (xT, yc), Neigung a (rad),
@@ -9109,8 +11157,10 @@
       x0: model.x0, x1: model.x1, bounds: model.bounds
     };
   }
-  Object.assign(App, { rproSidebar });
-  window.RumpfPro = { show, refresh, resize, draw, build, api, histReset, histMarkSaved, undo: () => histStep(true), redo: () => histStep(false), fromMesh, canopyFromMold, setBackground, setFormerFromSection, frameOf, exportStl, exportMold, exportSectionDxf, exportAllSectionsDxf, sectionAt,
-    _dbg: () => ({ handles: handles(C('rproView')), xf: xf2, canvas, model, halfAt: x => halfAt(model, x), filLoftSec, filProjBase, ringRound, projOffset, traceRaw, runTrace, bridgeBumps, hist, scr: (x, y, z) => scr(x, y, z), size: () => [W, H], setCam: c => { Object.assign(cam, c); draw(); }, setImg: (kind, src) => new Promise(res => { const im = new Image(); im.onload = () => { img[kind] = im; if (!C(IMG_KEY[kind])) S(IMG_KEY[kind], { len: 100, x: 0, y: 0, flip: false }); buildSidebar(); draw(); res(true); }; im.src = src; }) }),
-    _test: { meshStation, canopyCap, canopyEdge, cavZ, fitKhLine, fitNodes, fitFixed, ywMid, fitOutLine, sliceSoup, boomGeom, coneRing, boomRoundHeck, makeJump, clearJump, moveFormerX, applyHandle, setOutAt, bez2, solveT, splitBez, outSegs, lineAt, polyOf, circleNodes, rectNodes, secParams, sectionNodes, boxAt, meshFromGrid, resampleRing, halfAt, fromStations, applyTemplate, moldTris, TPL, canopyGeom, khFoil, khToFree, triNodes, KH, partGrid, sickeTris, sickeMesh, frameSpec, frameTris, frameGeo, FRM, setFix, pinFormer, widAt, enforceFix, renormFree, syncCircleOutlines, widLine } };
+  Object.assign(App, { rproSidebar, rproDrvHost: drvHost });
+  window.RumpfPro = { show, refresh, resize, draw, build, api, histReset, histMarkSaved, undo: () => histStep(true), redo: () => histStep(false), fromMesh, canopyFromMold,
+    setBase, meshFrame, baseSerialize, baseLoad, baseOn, baseToFine, fineToBase, setBackground, setFormerFromSection, frameOf, exportStl, exportMold, exportSectionDxf, exportAllSectionsDxf, sectionAt,
+    _dbg: () => ({ base: baseStore, handles: handles(C('rproView')), xf: xf2, canvas, model, halfAt: x => halfAt(model, x), filLoftSec, filProjBase, ringRound, projOffset, traceRaw, runTrace, bridgeBumps, hist, scr: (x, y, z) => scr(x, y, z), size: () => [W, H], setCam: c => { Object.assign(cam, c); draw(); }, setImg: (kind, src) => new Promise(res => { const im = new Image(); im.onload = () => { img[kind] = im; if (!C(IMG_KEY[kind])) S(IMG_KEY[kind], { len: 100, x: 0, y: 0, flip: false }); buildSidebar(); draw(); res(true); }; im.src = src; }) }),
+    _fine: { finDetect, finFitCfg, fineData, fineCfg, fineStore, ringStation, finResidual, fineBodyAt, bodyModelOf, finRow, zEnv },
+    _test: { tubeSmooth, convexFlags, curvFrac, smoothContour, smoothOutData, g2Refine, segDev, fairOutLine, denseQP, resampleArc, curvSamples, curvStats, meshStation, canopyCap, canopyEdge, cavZ, fitKhLine, fitNodes, fitFixed, ywMid, fitOutLine, sliceSoup, boomGeom, coneRing, boomRoundHeck, makeJump, clearJump, moveFormerX, applyHandle, setOutAt, bez2, solveT, splitBez, outSegs, lineAt, polyOf, circleNodes, rectNodes, secParams, sectionNodes, boxAt, meshFromGrid, resampleRing, halfAt, fromStations, applyTemplate, moldTris, TPL, canopyGeom, khFoil, khToFree, triNodes, KH, partGrid, sickeTris, sickeMesh, frameSpec, frameTris, frameGeo, FRM, setFix, pinFormer, widAt, enforceFix, renormFree, syncCircleOutlines, widLine } };
 })();

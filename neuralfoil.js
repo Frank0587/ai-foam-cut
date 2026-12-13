@@ -219,7 +219,7 @@
     function run(alphaDeg, Re, o) {
       o = o || {};
       const ncrit = o.ncrit != null ? o.ncrit : 9;
-      const r = evalPoint(net, kp, alphaDeg, Re, ncrit, 1, 1);
+      const r = evalPoint(net, kp, alphaDeg, Re, ncrit, o.tripU != null ? o.tripU : 1, o.tripL != null ? o.tripL : 1);   // erzwungener Umschlag, 1 = frei
       return { alpha: alphaDeg, cl: r.cl, cd: r.cd, cm: r.cm,
         xtrU: r.xtrU, xtrL: r.xtrL, conf: r.conf, sep: false, xsepU: 1, bub: false };
     }

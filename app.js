@@ -47,6 +47,8 @@
     const stack = document.querySelector('#wingView .wing-stack');
     if (stack) stack.classList.toggle('core-mode', name === 'core');
     applyCoreSplit();                                  // Teilerbalken/Zeilenhöhe setzen
+    // Reiter, deren Seitenleiste nur bei offenem Reiter gebaut wird (Rumpf-Folgereiter, sidebar.js): beim Wechsel neu aufbauen
+    if (tabChanged && App.sideOnDemand.indexOf(name) >= 0) App.buildSidebar();
     applySidebarFilter();                              // Sidebar an den Reiter anpassen
     // Projektübersicht: keine Seitenleiste, alles mittig (overview.js)
     document.getElementById('app').classList.toggle('nosidebar', name === 'material');
@@ -72,7 +74,7 @@
       else if (name === 'schrift' && window.Schrift) Schrift.show();
       else if (name === 'ausschnitt' && window.Ausschnitt) Ausschnitt.show();
       else if (name === 'decal' && window.Decals) Decals.show();
-      else if (name === 'aero' && window.Aero) Aero.show();
+      else if (name === 'aero' && window.Aero) Aero.show(); else if (name === 'avl' && window.AvlUI) AvlUI.show();
       else if (name === 'ausl' && window.Auslegung) Auslegung.show();
       else if (name === 'holm' && window.Holm) Holm.show();
     else if (name === 'stegh' && window.StegHoehen) StegHoehen.show();
@@ -112,7 +114,7 @@
     else if (name === 'schrift' && window.Schrift) Schrift.show();
     else if (name === 'ausschnitt' && window.Ausschnitt) Ausschnitt.show();
     else if (name === 'decal' && window.Decals) Decals.show();
-    else if (name === 'aero' && window.Aero) Aero.show();
+    else if (name === 'aero' && window.Aero) Aero.show(); else if (name === 'avl' && window.AvlUI) AvlUI.show();
     else if (name === 'ausl' && window.Auslegung) Auslegung.show();
     else if (name === 'holm' && window.Holm) Holm.show();
     else if (name === 'stegh' && window.StegHoehen) StegHoehen.show();

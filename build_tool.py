@@ -363,6 +363,10 @@ def run_build(cfg, log, cancel=None):
         shutil.copy2(os.path.join(HERE, "xfoilrun.py"), stage)
     if os.path.isfile(os.path.join(HERE, "xoptrun.py")):
         shutil.copy2(os.path.join(HERE, "xoptrun.py"), stage)
+    # AVL-Anbindung (Reiter „AVL“) nur, wenn der Reiter in dieser exe steckt
+    with_avl = "avl" in selected and os.path.isfile(os.path.join(HERE, "avlrun.py"))
+    if with_avl:
+        shutil.copy2(os.path.join(HERE, "avlrun.py"), stage)
     with open(os.path.join(stage, "build_info.json"), "w", encoding="utf-8") as f:
         json.dump(build_info, f, indent=2, ensure_ascii=False)
 
@@ -390,6 +394,12 @@ def run_build(cfg, log, cancel=None):
     xo = os.path.join(HERE, "XOPTFOIL", "xoptfoil2.exe")
     if os.path.isfile(xo):
         cmd += ["--add-binary", "%s;XOPTFOIL" % xo]
+    # avl.exe mitpacken (landet in _MEIPASS/AVL, avlrun sucht dort)
+    if with_avl:
+        import avlrun
+        av = avlrun.find_exe([HERE])
+        if av and av.startswith(HERE):
+            cmd += ["--add-binary", "%s;AVL" % av]
     cmd.append(os.path.join(stage, ENTRY))
 
     # Die exe erbt Bitbreite und Mindest-Windows vom bauenden Python

@@ -598,7 +598,7 @@
       // ist an beiden Rippen gleich lang -> außen läuft der Draht dort GENAUSO
       // schnell wie an der Wurzel (nicht langsamer wie im Profil), der Abbrand ist
       // also kleiner. Früher war der längere Umfang = Vorschub und die Schlitz-
-      // Beine fehlten -> Schlitz außen zu schmal (Rückmeldung Neil P., 2026-11).
+      // Beine fehlten -> Schlitz außen zu schmal (Rückmeldung Tester, 2026-11).
       const rP = polyPerim(grPoly) + 2 * polyLen(leadR), tP = polyPerim(gtPoly) + 2 * polyLen(leadT);
       kr = kerfForSpeed(id, cmd, cmd);
       kt = kerfForSpeed(id, cmd * (rP > 1e-6 ? tP / rP : 1), cmd);

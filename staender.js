@@ -39,6 +39,7 @@
     pad: 0.5,               // Spiel / Polster zur Profilunterseite (mm, senkrecht zur Oberfläche)
     extF: 8, extR: 8,       // Überstand vor der Nasenleiste / hinter der Endleiste (mm)
     dropF: 0, dropR: 0,     // Auflage vorne/hinten tiefer als Nasenleiste/Endleiste (mm)
+    tapF: 0, tapR: 0,       // Trapezform: Stütze unten vorne/hinten eingerückt (mm; 0 = senkrechte Stirnseite)
     hook: true,             // Haken für Gummiringe vorne und hinten
     hookY: 20,              // Oberkante des Arms über dem Tisch (mm)
     hookL: 14,              // Armlänge ab Stirnseite (mm)
@@ -102,6 +103,7 @@
     p.t = clamp(num(c.t, 10), 1, 300); p.pad = clamp(num(c.pad, 0.5), 0, 30);
     p.extF = clamp(num(c.extF, 8), 0, 500); p.extR = clamp(num(c.extR, 8), 0, 500);
     p.dropF = clamp(num(c.dropF, 0), 0, 500); p.dropR = clamp(num(c.dropR, 0), 0, 500);
+    p.tapF = clamp(num(c.tapF, 0), 0, 3000); p.tapR = clamp(num(c.tapR, 0), 0, 3000);
     p.hook = !!c.hook;
     p.hookY = clamp(num(c.hookY, 20), 1, 1000); p.hookL = clamp(num(c.hookL, 14), 3, 200); p.hookT = clamp(num(c.hookT, 5), 0.5, 100);
     p.hookH = clamp(num(c.hookH, 4), 0, 100); p.hookW = clamp(num(c.hookW, 4), 1, Math.max(1, p.hookL - 2));
@@ -409,10 +411,52 @@
     const mk = S => { const fx = ux(S), fy = uy(S); return q => [q[0] + fx(q[0]), q[1] + w(q[1]) * fy(q[0], q[1])]; };
     return { f0: mk(A), f1: mk(B), ux0: ux(A), ux1: ux(B), dTE: [B.tx + (B.a - 1) * Ps[iT][0] - B.b * yT - (A.tx + (A.a - 1) * Ps[iT][0] - A.b * yT), uy(B)(Ps[iT][0], yT) - uy(A)(Ps[iT][0], yT)] };
   }
+  // Trapezform: Einrückung unten vorne/hinten prüfen und wenn nötig begrenzen. Schräge vorne (xF, ysF) → (xF + iF, yB),
+  // hinten (xR, ysR) → (xR − iR, yB); ys = Unterkante Hakenarm bzw. TAP_KEEP unter der Auflage. Unten bleiben mindestens
+  // TAP_MINB mm, die Schräge bleibt unter der Auflage (Wand TAP_WALL, an der Oberkante höchstens die vorhandene).
+  const TAP_KEEP = 5, TAP_WALL = 2, TAP_MINB = 15;
+  function taperFit(p, nm, warn, g) {
+    let iF = p.tapF, iR = p.tapR;
+    if (!(iF > 0) && !(iR > 0)) return { iF: 0, iR: 0 };
+    const { xF, xR, yB, capF, capR, hF, hR, topY } = g;
+    const ysF = hF ? hF.yA : Math.max(yB, capF - TAP_KEEP), ysR = hR ? hR.yA : Math.max(yB, capR - TAP_KEEP);
+    if (iF > 0 && !(ysF > yB + 1)) { warn.push(nm + ': ' + T('Schräge vorne: kein Platz unter dem Haken – nicht eingerückt.')); iF = 0; }
+    if (iR > 0 && !(ysR > yB + 1)) { warn.push(nm + ': ' + T('Schräge hinten: kein Platz unter dem Haken – nicht eingerückt.')); iR = 0; }
+    const room = xR - xF - TAP_MINB;
+    if (iF + iR > room) {
+      const f = Math.max(0, room) / (iF + iR); iF *= f; iR *= f;
+      warn.push(nm + ': ' + T('Einrückung unten verkleinert, damit unten mindestens 15 mm bleiben.'));
+    }
+    const fits = (x0, ys, sg, i) => {
+      const wall = Math.min(TAP_WALL, topY(x0 + sg * 1e-3) - ys);
+      for (let k = 1; k <= 48; k++) { const u = k / 48, x = x0 + sg * i * u; if (ys - (ys - yB) * u > topY(x) - wall + 1e-9) return false; }
+      return true;
+    };
+    const shrink = (x0, ys, sg, i, msg) => {
+      if (!(i > 0) || fits(x0, ys, sg, i)) return i;
+      let lo = 0, hi = i; for (let it = 0; it < 30; it++) { const m = (lo + hi) / 2; if (fits(x0, ys, sg, m)) lo = m; else hi = m; }
+      warn.push(nm + ': ' + T(msg) + ' ' + fmt(lo) + ' mm ' + T('(die Schräge käme sonst der Auflage zu nahe).'));
+      return lo;
+    };
+    iF = shrink(xF, ysF, 1, iF, 'Einrückung vorne begrenzt auf'); iR = shrink(xR, ysR, -1, iR, 'Einrückung hinten begrenzt auf');
+    [[iF, ysF, 'Schräge vorne sehr flach'], [iR, ysR, 'Schräge hinten sehr flach']].forEach(([i, ys, msg]) => {
+      const a = i > 0 ? Math.atan2(i, ys - yB) / D2R : 0;
+      if (a > 60) warn.push(nm + ': ' + T(msg) + ' (' + Math.round(a) + '° ' + T('zur Senkrechten') + ') – ' + T('Haken höher setzen oder weniger einrücken.'));
+    });
+    return { iF, iR, ysF, ysR };
+  }
+  // Halbebene innerhalb einer Schräge A→B mit Abstand m (für clipHalf: a·x + b·y ≤ c); sg = Richtung nach außen in x (−1 vorne, +1 hinten)
+  function sideCut(A, B, sg, m) {
+    let nx = B[1] - A[1], ny = -(B[0] - A[0]); if (Math.sign(nx) !== sg) { nx = -nx; ny = -ny; }
+    const l = Math.hypot(nx, ny) || 1; nx /= l; ny /= l;
+    return [nx, ny, nx * A[0] + ny * A[1] - m];
+  }
+  // z = Innenkante der Stütze ab Wurzel; die Plattendicke wächst nach außen (Mitte zm = z + t/2), damit der Abstand der
+  // Innenkanten links–rechts (Maß zum Ausrichten auf dem Tisch) nicht von der Dicke abhängt
   function standGeo(G, p, i, sW) {
-    const s = p.stands[i], warn = [], z = Math.min(s.z, G.L), nm = T('Stütze') + ' ' + (i + 1);
-    if (s.z > G.L + 1e-6) warn.push(nm + ': ' + T('liegt außerhalb der Tragfläche – an die Spitze gesetzt.'));
-    const P0 = profAt(G, z), R = rotFn(p.alpha), P = P0.map(q => R(q[0] - G.xLE0, q[1] - G.yLE0));
+    const s = p.stands[i], warn = [], zMax = Math.max(0, G.L - p.t), z = Math.min(s.z, zMax), zm = z + p.t / 2, nm = T('Stütze') + ' ' + (i + 1);
+    if (s.z > zMax + 1e-6) warn.push(nm + ': ' + T('ragt über die Spitze der Tragfläche – nach innen gerückt.'));
+    const P0 = profAt(G, zm), R = rotFn(p.alpha), P = P0.map(q => R(q[0] - G.xLE0, q[1] - G.yLE0));
     const sY = sW != null ? sW : wingLift(G, p).sW;
     const Ps = P.map(q => [q[0], q[1] + sY]);
     let xmin = Infinity, xmax = -Infinity; Ps.forEach(q => { if (q[0] < xmin) xmin = q[0]; if (q[0] > xmax) xmax = q[0]; });
@@ -455,41 +499,59 @@
       return { yT, yA, H, L: p.hookL, W: Math.min(p.hookW, p.hookL - 2) };
     };
     const hF = hookFit(capF, 'F'), hR = hookFit(capR, 'R');
-    const bot = [], top = [];
-    if (hF) { bot.push([xF - hF.L, hF.yA - hF.H], [xF - hF.L + hF.W, hF.yA - hF.H], [xF - hF.L + hF.W, hF.yA], [xF, hF.yA]); top.push([xF - hF.L, hF.yT], [xF, hF.yT]); }
-    bot.push([xF, 0], [xR, 0]);
+    const top = [];
+    if (hF) top.push([xF - hF.L, hF.yT], [xF, hF.yT]);
     top.push([xF, capF]); cr.forEach(q => top.push(q));
     if (stop) {
       if (stop.xs0 > xb) top.push([stop.xs0, capR]);
       top.push([stop.xs0, stop.yS], [stop.xs1, stop.yS]);
       if (stop.xs1 < xR) top.push([stop.xs1, capR], [xR, capR]);
     } else top.push([xR, capR]);
-    if (hR) { bot.push([xR, hR.yA], [xR + hR.L - hR.W, hR.yA], [xR + hR.L - hR.W, hR.yA - hR.H], [xR + hR.L, hR.yA - hR.H]); top.push([xR, hR.yT], [xR + hR.L, hR.yT]); }
-    const outer = { bot: dedupChain(bot), top: dedupChain(top) };
-    // Erleichterungslöcher: Fachwerk zwischen Boden (über dem Schlitz der Fußplatte) und Auflage, Rand an Enden und Kontur
+    if (hR) top.push([xR, hR.yT], [xR + hR.L, hR.yT]);
+    const topC = dedupChain(top);
+    // nur innerhalb der Platte messen: an der Stirnseite springt die Kontur auf die Oberkante des Hakenarms
+    const topY = x => { const v = valsAt(topC, clamp(x, xF + 1e-6, xR - 1e-6)); return v.length ? Math.min(...v) : Infinity; };
+    // Trapezform: unten vorne/hinten eingerückt. Die Schräge läuft vom Boden (Oberkante der Fußplatte; darunter senkrecht im
+    // Schlitz) bis unter den Hakenarm bzw. TAP_KEEP unter die Auflage; darüber bleibt die Stirnseite senkrecht.
+    const yB = p.foot ? p.footT : 0, tp = taperFit(p, nm, warn, { xF, xR, yB, capF, capR, hF, hR, topY });
+    const iF = tp.iF, iR = tp.iR, xb0 = xF + iF, xb1 = xR - iR;
+    const bot = [];
+    if (hF) bot.push([xF - hF.L, hF.yA - hF.H], [xF - hF.L + hF.W, hF.yA - hF.H], [xF - hF.L + hF.W, hF.yA], [xF, hF.yA]);
+    if (iF > 0) { bot.push([xF, tp.ysF], [xb0, yB]); if (yB > 0) bot.push([xb0, 0]); } else bot.push([xF, 0]);
+    if (iR > 0) { if (yB > 0) bot.push([xb1, 0]); bot.push([xb1, yB], [xR, tp.ysR]); } else bot.push([xR, 0]);
+    if (hR) bot.push([xR, hR.yA], [xR + hR.L - hR.W, hR.yA], [xR + hR.L - hR.W, hR.yA - hR.H], [xR + hR.L, hR.yA - hR.H]);
+    const outer = { bot: dedupChain(bot), top: topC };
+    // Erleichterungslöcher: Fachwerk zwischen Boden (über dem Schlitz der Fußplatte) und Auflage, Rand an Enden und Kontur;
+    // bei Trapezform Untergurt-Knoten nur auf der schmalen Unterseite, Felder an den Schrägen (um den Rand versetzt) abgeschnitten
     let lite = [];
     if (p.liteS) {
-      // nur innerhalb der Platte messen: an der Stirnseite springt die Kontur auf die Oberkante des Hakenarms
-      const M = p.liteM, topY = x => { const v = valsAt(outer.top, clamp(x, xF + 1e-6, xR - 1e-6)); return v.length ? Math.min(...v) : Infinity; };
-      lite = liteHoles(xF + M, xR - M, (p.foot ? p.footT : 0) + M, rimBelow(topY, M), { e: p.liteSe, n: p.liteSn, r: p.liteR, up: false });
+      const M = p.liteM, cut = [];
+      if (iF > 0) cut.push(sideCut([xF, tp.ysF], [xb0, yB], -1, M));
+      if (iR > 0) cut.push(sideCut([xR, tp.ysR], [xb1, yB], 1, M));
+      lite = liteHoles(xF + M, xR - M, yB + M, rimBelow(topY, M), { e: p.liteSe, n: p.liteSn, r: p.liteR, up: false,
+        bx0: iF > 0 ? xb0 + M : undefined, bx1: iR > 0 ? xb1 - M : undefined, cut });
       if (p.liteSn > 0 && !lite.length) warn.push(nm + ': ' + T('Bei dieser Zahl der Streben bleibt kein Platz für Erleichterungslöcher – weniger Streben oder schmalere Stegbreite wählen.'));
     }
     // Seitenflächen folgen der Tragfläche über die Plattendicke (Anschlag parallel zur gepfeilten Endleiste, Auflage mit V-Form)
-    const yB = p.foot ? p.footT : 0, fm = faceMaps(G, p, z, sY, Ps, yB, yLow);
+    const fm = faceMaps(G, p, zm, sY, Ps, yB, yLow);
     const mesh = prism(outer, lite.map(h => h.chains), p.t, fm);
     let foot = null;
     if (p.foot) {
-      // Schlitz folgt den Stirnseiten der Stütze (parallel zu Nasen- bzw. Endleiste): Versatz linear über die Dicke (n = −t/2 … +t/2)
+      // Schlitz folgt den Stirnseiten der Stütze (parallel zu Nasen- bzw. Endleiste): Versatz linear über die Dicke (n = −t/2 … +t/2);
+      // bei Trapezform nur so lang wie die schmale Unterseite → kürzere Fußplatte
       const hw = p.t / 2 + p.footClr, uAt = (x, zq) => fm.ux0(x) + (fm.ux1(x) - fm.ux0(x)) * (zq + p.t / 2) / p.t;
-      const sl = [[xF - p.footClr + uAt(xF, -hw), -hw], [xR + p.footClr + uAt(xR, -hw), -hw], [xR + p.footClr + uAt(xR, hw), hw], [xF - p.footClr + uAt(xF, hw), hw]];
-      const W = Math.max(p.footW, p.t + 2 * p.footClr + 4), x0 = Math.min(xF - p.footM, sl[0][0] - 2, sl[3][0] - 2), x1 = Math.max(xR + p.footM, sl[1][0] + 2, sl[2][0] + 2);
+      const sl = [[xb0 - p.footClr + uAt(xb0, -hw), -hw], [xb1 + p.footClr + uAt(xb1, -hw), -hw], [xb1 + p.footClr + uAt(xb1, hw), hw], [xb0 - p.footClr + uAt(xb0, hw), hw]];
+      const W = Math.max(p.footW, p.t + 2 * p.footClr + 4), x0 = Math.min(xb0 - p.footM, sl[0][0] - 2, sl[3][0] - 2), x1 = Math.max(xb1 + p.footM, sl[1][0] + 2, sl[2][0] + 2);
       const fo = { bot: [[x0, -W / 2], [x1, -W / 2]], top: [[x0, W / 2], [x1, W / 2]] }, fh = envChains(sl);
       foot = { outer: fo, holes: [fh], mesh: prism(fo, [fh], p.footT), W, x0, x1 };
     }
     let hMax = 0; outer.top.forEach(q => { if (q[1] > hMax) hMax = q[1]; });
-    const x0 = outer.bot[0][0], x1 = outer.bot[outer.bot.length - 1][0];
+    const x0 = Math.min(outer.bot[0][0], outer.top[0][0]), x1 = Math.max(outer.bot[outer.bot.length - 1][0], outer.top[outer.top.length - 1][0]);
     const areaOut = Math.abs(area2(dedup(outer.bot.concat(outer.top.slice().reverse())))) / 2, liteA = lite.reduce((s, h) => s + h.area, 0);
-    return { ok: true, i, z, sY, Ps, outer, mesh, foot, lite, litePct: areaOut > 0 ? 100 * liteA / areaOut : 0, xF, xR, xa, xb, yLow, xLow: xs[kL], capF, capR, hF, hR, stop, dTE: fm.dTE, len: x1 - x0, x0, x1, hMax, warn };
+    // Innenseite vorne unten (für das Maß der Innenkanten): Stirnseite folgt der Nasenleiste (ux0), Höhe = Boden bzw. Oberkante Fußplatte
+    const xIn = xb0 + fm.ux0(xb0);
+    return { ok: true, i, z, zm, sY, Ps, outer, mesh, foot, lite, litePct: areaOut > 0 ? 100 * liteA / areaOut : 0, xF, xR, xa, xb, yLow, xLow: xs[kL], capF, capR, hF, hR, stop, dTE: fm.dTE,
+      tapF: iF, tapR: iR, xb0, xb1, lenB: xb1 - xb0, len: x1 - x0, x0, x1, hMax, xIn, yIn: yB, warn };
   }
   // aufeinanderfolgende gleiche Punkte einer Kette entfernen
   function dedupChain(Cn) { const o = []; Cn.forEach(p => { const l = o[o.length - 1]; if (!l || l[0] !== p[0] || l[1] !== p[1]) o.push(p); }); return o; }
@@ -532,17 +594,20 @@
   // Streben von den Untergurt- zu den Obergurtknoten (etwa 55°), Stegbreite e, Ecken mit Radius r. Die Löcher sind die
   // Felder zwischen den Streben; oben begrenzt eine Gerade unter dem Obergurt. o.up = stehend gedruckt → jede Decke wird
   // ein 45°-Dach (ohne Stützstruktur druckbar). Ergebnis: [{ loop, chains, area }]
+  // o.bx0/o.bx1: Untergurt kürzer als der Obergurt (Trapezform der Stütze), o.cut: weitere Halbebenen [a, b, c] (Schrägen)
   const LITE_ANG = 55;
   function liteHoles(x0, x1, yB, yT, o) {
     const e = o.e, r = o.r, out = [];
-    if (!(x1 - x0 > 2 * e + 2 * r + 4)) return out;
+    const bx0 = o.bx0 != null ? o.bx0 : x0, bx1 = o.bx1 != null ? o.bx1 : x1;
+    if (!(x1 - x0 > 2 * e + 2 * r + 4) || !(bx1 - bx0 > 0)) return out;
     const hs = []; for (let k = 0; k <= 20; k++) hs.push(yT(x0 + (x1 - x0) * k / 20) - yB);
     hs.sort((a, b) => a - b); const H = hs[10];
     if (!(H > e + 2 * r + 4)) return out;
     // Anzahl Felder: vorgegeben über die Zahl der Streben (o.n, je Feld zwei) oder automatisch, Streben etwa LITE_ANG geneigt
-    const n = o.n > 0 ? Math.max(1, Math.ceil(o.n / 2)) : Math.max(1, Math.round((x1 - x0) / (2 * H / Math.tan(LITE_ANG * D2R)))), w = (x1 - x0) / n;
+    const wm = ((x1 - x0) + (bx1 - bx0)) / 2;
+    const n = o.n > 0 ? Math.max(1, Math.ceil(o.n / 2)) : Math.max(1, Math.round(wm / (2 * H / Math.tan(LITE_ANG * D2R)))), w = (x1 - x0) / n, wb = (bx1 - bx0) / n;
     out.struts = 2 * n;
-    const Bn = k => [x0 + k * w, yB], Tn = k => { const x = x0 + (k + 0.5) * w; return [x, Math.max(yB, yT(x))]; };
+    const Bn = k => [bx0 + k * wb, yB], Tn = k => { const x = x0 + (k + 0.5) * w; return [x, Math.max(yB, yT(x))]; };
     const D = []; for (let k = 0; k < n; k++) { D.push([Bn(k), Tn(k)]); D.push([Tn(k), Bn(k + 1)]); }
     // Halbebene neben der Strebe p→q (links = oberhalb, rechts = unterhalb) mit Abstand e/2 zur Mittellinie
     const half = (L, left) => {
@@ -554,7 +619,8 @@
     for (let j = 0; j <= 2 * n; j++) {
       const left = j % 2 === 0;   // gerade: Feld über den Streben (Dreieck nach unten), ungerade: darunter (nach oben)
       let P = [[x0, yB], [x1, yB], [x1, yTop + 1], [x0, yTop + 1]];
-      if (j > 0) P = clipHalf(P, ...half(D[j - 1], left));
+      (o.cut || []).forEach(hc => { if (P.length > 2) P = clipHalf(P, hc[0], hc[1], hc[2]); });
+      if (j > 0 && P.length > 2) P = clipHalf(P, ...half(D[j - 1], left));
       if (j < 2 * n && P.length > 2) P = clipHalf(P, ...half(D[j], left));
       // oben: Gerade durch die Enden des Felds, so weit gesenkt, dass sie überall unter dem Obergurt liegt (zweimal angepasst)
       for (let it = 0; it < 2 && P.length > 2; it++) {
@@ -760,21 +826,25 @@
   // =====================================================================================
   //  Gesamtmodell (Stützen, Schablone, Tragfläche in der Ansicht)
   // =====================================================================================
+  // Welt Z (quer, ab Rumpfmitte) der Spannweite z = 0 der Tragfläche: Nase der Wurzel liegt am lichten Abstand vorne / 2
+  const zw0 = (p, src) => p.dF / 2 - ((src && src.zL) || 0);
   function build() {
     const c = C(), p = params(c), G = geo();
     if (!G) return { ok: false, msg: T('Keine Tragfläche im Tragflächendesign.'), p, stands: [], warn: [] };
-    const lift = wingLift(G, p), sW = lift.sW;
+    const lift = wingLift(G, p), sW = lift.sW, Zw0 = zw0(p, lift.src);
     const stands = p.stands.map((s, i) => standGeo(G, p, i, sW));
+    // Maß zum Ausrichten: Abstand der Innenkanten der linken und rechten Stütze (und der Fußplatten, die auf dem Tisch liegen)
+    stands.forEach(s => { if (!s.ok) return; s.dIn = 2 * (Zw0 + s.z); s.dFoot = s.foot ? 2 * (Zw0 + s.zm) - s.foot.W : null; });
     let jig = null;
     if (p.jig) { try { jig = jigGeo(G, p, sW, lift.src); } catch (e) { console.error(e); jig = { ok: false, warn: [T('Bohrschablone:') + ' ' + (e && e.message ? e.message : e)] }; } }
     const warn = []; stands.forEach(s => warn.push(...s.warn)); if (jig) warn.push(...jig.warn);
-    return { ok: true, p, G, sW, lift, stands, jig, warn };
+    return { ok: true, p, G, sW, Zw0, lift, stands, jig, warn };
   }
   // Weltlage der Teile in der Ansicht
   function sceneParts(M) {
     const p = M.p, G = M.G, items = [], R = rotFn(p.alpha);
     const src = M.jig && M.jig.src ? M.jig.src : rootSource(G);
-    const Nw = R(src.xn - G.xLE0, src.yn - G.yLE0), Zw0 = p.dF / 2 - (src.zL || 0);
+    const Nw = R(src.xn - G.xLE0, src.yn - G.yLE0), Zw0 = zw0(p, src);
     const okS = M.stands.filter(s => s.ok);
     const sW = M.sW != null ? M.sW : wingLift(G, p).sW;   // Höhenversatz der Tragfläche (gemeinsam mit Stützen und Schablone)
     // Tragfläche (beide Seiten), je Segment Mantel zwischen innen und außen
@@ -805,7 +875,7 @@
       items.push({ grp: 'wing', tris: mapTris(tris, q => [q[0], q[1], -q[2]], true), col: [150, 160, 176] });
     }
     okS.forEach(s => {
-      const zc = Zw0 + s.z;
+      const zc = Zw0 + s.zm;   // Plattenmitte; Innenseite (q[2] = 0) bei Zw0 + s.z
       [1, -1].forEach(side => {
         items.push({ grp: 'stands', tris: mapTris(s.mesh.tris, q => [q[0], q[1], side * (zc - p.t / 2 + q[2])], side < 0), col: [232, 150, 70] });
         if (s.foot) items.push({ grp: 'stands', tris: mapTris(s.foot.mesh.tris, q => [q[0], q[2], side * (zc + q[1])], side > 0), col: [168, 124, 84] });
@@ -1033,9 +1103,10 @@
     if (!box) {
       box = document.createElement('span'); box.className = 'tfst-vis';
       box.style.cssText = 'display:inline-flex;gap:10px;align-items:center;margin:0 6px;font-size:12px;white-space:nowrap';
-      [['wing', 'Tragfläche', '#96a0b0'], ['stands', 'Stützen', '#e8964a'], ['jig', 'Schablone', '#5aa9ff'], ['stk', 'Steckung', '#e24c5c']].forEach(([k, lab, col]) => {
+      [['wing', 'Tragfläche', '#96a0b0'], ['stands', 'Stützen', '#e8964a'], ['dim', 'Abstand', DIM_COL], ['jig', 'Schablone', '#5aa9ff'], ['stk', 'Steckung', '#e24c5c']].forEach(([k, lab, col]) => {
         const l = document.createElement('label'); l.style.cssText = 'display:inline-flex;gap:4px;align-items:center;cursor:pointer'; l.dataset.k = k;
         if (k === 'stk') l.title = T('Steckung und Hülse aus „Steghöhen“ (Hülse dunkel, Steckung rot, durch den Rumpf durchgehend)');
+        if (k === 'dim') l.title = T('Maß der Innenkanten von linker und rechter Stütze – zum Ausrichten auf dem Tisch');
         const cb = document.createElement('input'); cb.type = 'checkbox'; cb.dataset.k = k;
         const sw = document.createElement('span'); sw.style.cssText = 'display:inline-block;width:10px;height:10px;border-radius:2px;background:' + col;
         const tx = document.createElement('span'); tx.textContent = T(lab);
@@ -1130,9 +1201,49 @@
         ctx.beginPath(); ctx.moveTo(f.q[0][0], f.q[0][1]); ctx.lineTo(f.q[1][0], f.q[1][1]); ctx.lineTo(f.q[2][0], f.q[2][1]); ctx.closePath(); ctx.fill(); ctx.lineWidth = 0.5; ctx.stroke();
       });
     }
+    { const V = vis(); if (shown(V, 'stands') && shown(V, 'dim')) drawDims(vp, w, h); }
     if (pivot && window.ViewCube) { const q = project(pivot, vp, w, h); ViewCube.drawPivot(ctx, q[0], q[1]); }
     if (C().showInset) drawInset(w, h);
     lastVP = { vp, w, h }; drawMeas();
+  }
+  // Maß der Innenkanten je Stützenpaar (linke ↔ rechte Stütze), vorne unten an den Innenseiten (Boden bzw. Oberkante der
+  // Fußplatte): danach werden die Stützen auf dem Tisch ausgerichtet. Liegt über allem (Maßlinie, keine Verdeckung).
+  const DIM_COL = '#ffcf5a';
+  function drawDims(vp, w, h) {
+    if (!MODEL || !MODEL.ok || MODEL.Zw0 == null) return;
+    const S = MODEL.stands.filter(s => s.ok && s.dIn > 0); if (!S.length) return;
+    const P = q => { const r = project(q, vp, w, h); return [r[0], r[1]]; }, boxes = [];
+    ctx.save(); ctx.setLineDash([]); ctx.lineWidth = 1.4; ctx.strokeStyle = ctx.fillStyle = DIM_COL;
+    S.forEach(s => {
+      const zi = MODEL.Zw0 + s.z, A = P([s.xIn, s.yIn, zi]), B = P([s.xIn, s.yIn, -zi]);
+      const dx = B[0] - A[0], dy = B[1] - A[1], L = Math.hypot(dx, dy);
+      if (L < 6) return;   // genau von der Seite: Maß fällt auf einen Punkt
+      const ux = dx / L, uy = dy / L;
+      ctx.strokeStyle = ctx.fillStyle = DIM_COL;
+      ctx.beginPath(); ctx.moveTo(A[0], A[1]); ctx.lineTo(B[0], B[1]); ctx.stroke();
+      // Hilfslinien senkrecht an den Innenseiten hoch, Pfeilspitzen auf die Innenkanten
+      [[A, zi, 1], [B, -zi, -1]].forEach(([Q, zq, sg]) => {
+        const U = P([s.xIn, s.yIn + 14, zq]);
+        ctx.beginPath(); ctx.moveTo(Q[0], Q[1]); ctx.lineTo(U[0], U[1]); ctx.stroke();
+        if (L > 30) {
+          ctx.beginPath(); ctx.moveTo(Q[0], Q[1]);
+          ctx.lineTo(Q[0] + sg * (ux * 9 - uy * 3.5), Q[1] + sg * (uy * 9 + ux * 3.5)); ctx.lineTo(Q[0] + sg * (ux * 9 + uy * 3.5), Q[1] + sg * (uy * 9 - ux * 3.5));
+          ctx.closePath(); ctx.fill();
+        }
+      });
+      // Beschriftung in der Mitte, bei mehreren Stützen nicht übereinander
+      const txt = (S.length > 1 ? T('Stütze') + ' ' + (s.i + 1) + ': ' : '') + T('Innenkanten') + ' ' + fmt(s.dIn) + ' mm';
+      ctx.font = 'bold 12px system-ui';
+      const bw = ctx.measureText(txt).width + 10, bh = 18;
+      let bx = (A[0] + B[0]) / 2 - bw / 2, by = (A[1] + B[1]) / 2 - bh - 4;
+      for (let k = 0; k < 20 && boxes.some(o => bx < o[0] + o[2] && bx + bw > o[0] && by < o[1] + o[3] && by + bh > o[1]); k++) by -= bh + 3;
+      bx = clamp(bx, 4, Math.max(4, w - bw - 4)); by = clamp(by, 4, Math.max(4, h - bh - 4)); boxes.push([bx, by, bw, bh]);
+      ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(bx, by, bw, bh, 4); else ctx.rect(bx, by, bw, bh);
+      ctx.globalAlpha = 0.85; ctx.fillStyle = cssVar('--bg', '#0f1216'); ctx.fill(); ctx.globalAlpha = 1;
+      ctx.lineWidth = 1; ctx.stroke(); ctx.lineWidth = 1.4;
+      ctx.fillStyle = DIM_COL; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(txt, bx + 5, by + bh / 2 + 0.5);
+    });
+    ctx.restore();
   }
   // gewähltes Teil als Zeichnung unten links (Stütze mit Profil gestrichelt, Schablonenplatte mit Bohrungen)
   function drawInset(w, h) {
@@ -1145,7 +1256,8 @@
     } else {
       const k = Math.max(0, parseInt(sel.slice(1), 10) || 0), S = MODEL.stands[k] || MODEL.stands.find(s => s.ok);
       if (S && S.ok) {
-        part = S; title = T('Stütze') + ' ' + (S.i + 1) + ' · z = ' + fmt(S.z) + ' mm'; loops = boundaryLoops(S.mesh.tri2); prof = S.Ps;
+        part = S; title = T('Stütze') + ' ' + (S.i + 1) + ' · z = ' + fmt(S.z) + ' mm' + (S.dIn > 0 ? ' · ' + T('Innenkanten') + ' ' + fmt(S.dIn) + ' mm' : '');
+        loops = boundaryLoops(S.mesh.tri2); prof = S.Ps;
         dims = fmt(S.len) + ' × ' + fmt(S.hMax) + ' mm · ' + T('tiefster Punkt') + ' ' + fmt(S.yLow) + ' mm';
       }
     }
@@ -1555,7 +1667,10 @@
       + T('Nasenleiste') + ' ' + fmt(L.leRoot != null ? L.leRoot : p.h) + ' mm, ' + T('tiefster Punkt') + ' ' + fmt(L.lowRoot != null ? L.lowRoot : p.h) + ' mm ' + T('über dem Tisch') + '<br>';
     M.stands.forEach(s => {
       if (!s.ok) return;
-      h += T('Stütze') + ' ' + (s.i + 1) + ' (z = ' + fmt(s.z) + ' mm, 2×): ' + fmt(s.len) + ' × ' + fmt(s.hMax) + ' × ' + fmt(p.t) + ' mm, '
+      h += T('Stütze') + ' ' + (s.i + 1) + ' (z = ' + fmt(s.z) + ' mm, 2×): <b>' + T('Innenkanten links–rechts') + ' ' + fmt(s.dIn) + ' mm</b>'
+        + (s.dFoot != null ? ' (' + T('Fußplatten innen') + ' ' + fmt(s.dFoot) + ' mm)' : '') + ', '
+        + fmt(s.len) + ' × ' + fmt(s.hMax) + ' × ' + fmt(p.t) + ' mm, '
+        + (s.tapF > 0 || s.tapR > 0 ? T('unten') + ' ' + fmt(s.lenB) + ' mm ' + T('lang') + ' (' + T('eingerückt') + ' ' + fmt(s.tapF) + ' / ' + fmt(s.tapR) + ' mm), ' : '')
         + T('tiefster Punkt') + ' ' + fmt(s.yLow) + ' mm, ' + T('Nasenleiste') + ' ' + fmt(s.capF + p.dropF) + ' mm, ' + T('Endleiste') + ' ' + fmt(s.capR + p.dropR) + ' mm'
         + (s.stop ? ', ' + T('Anschlag') + ' ' + fmt(s.stop.yS) + ' mm' : '')
         + (s.foot ? ', ' + T('Fuß') + ' ' + fmt(s.foot.x1 - s.foot.x0) + ' × ' + fmt(s.foot.W) + ' mm' : '')
@@ -1594,7 +1709,7 @@
   function tfstSidebar(side) {
     const { grp, hint, numRow, boolRow, selectRow, subhead } = App;
     if (!grp || !numRow) return;
-    const c = C(), p = params(c), G = geo();
+    const c = C(), p = params(c), G = geo(), src0 = G ? rootSource(G) : null;
     const RD = () => { if (ST().activeTab === TAB) refresh(); };
     const RB = () => { if (App.buildSidebar) App.buildSidebar(); RD(); };
     const N = (body, label, key, o) => numRow(body, label, () => c[key], v => { c[key] = v; RD(); }, Object.assign({ step: 1, norender: true }, o || {}));
@@ -1617,10 +1732,18 @@
 
     // ---- Stützen ----
     const g2 = grp('Stützen', true, TAB, { key: 'tfstStands' });
-    hint(g2.body, 'Je Stelle eine Stütze (links und rechts je eine). Die Oberkante ist die Profilunterseite an dieser Stelle.');
-    c.stands.forEach((s, i) => numRow(g2.body, T('Stütze') + ' ' + (i + 1) + ': ' + T('Abstand ab Wurzel (mm)'), () => s.z, v => { s.z = v; RD(); },
-      { step: 5, min: 0, norender: true }));
+    hint(g2.body, 'Je Stelle eine Stütze (links und rechts je eine). Die Oberkante ist die Profilunterseite an dieser Stelle. Die Lage gilt bis zur Innenkante der Stütze; die Plattendicke wächst nach außen, der Abstand der Innenkanten bleibt dabei gleich.');
+    // Abstand der Innenkanten links–rechts = 2 · (Welt-Z der Wurzel + z): hängt vom lichten Abstand vorne und der Einrückung der Wurzel ab
+    const Zw0 = zw0(p, src0), r1 = v => Math.round(v * 10) / 10, NE = { step: 5, min: 0, norender: true, enter: true };
+    c.stands.forEach((s, i) => {
+      const nm = T('Stütze') + ' ' + (i + 1) + ': ';
+      numRow(g2.body, nm + T('Innenkante ab Wurzel (mm)'), () => r1(num(s.z, 0)), v => { s.z = Math.max(0, v); RB(); }, NE);
+      numRow(g2.body, nm + T('Abstand Innenkanten links–rechts (mm)'), () => r1(2 * (Zw0 + num(s.z, 0))), v => { s.z = Math.max(0, Math.round((v / 2 - Zw0) * 1000) / 1000); RB(); },
+        Object.assign({}, NE, { min: 0, hint: i ? undefined : 'Zum Ausrichten auf dem Tisch: so weit stehen die Innenseiten der linken und rechten Stütze auseinander (Rumpfmitte = Mitte). Eingabe verschiebt die Stütze.' }));
+    });
     if (G) hint(g2.body, T('Spannweite dieser Tragfläche') + ': ' + fmt(G.L) + ' mm');
+    if (!p.jig) numRow(g2.body, 'Lichter Abstand vorne (Rumpfbreite an der Nasenleiste, mm)', () => c.dF, v => { c.dF = v; RB(); },
+      { step: 1, min: 0, norender: true, enter: true, hint: 'Lage der Tragflächenwurzel quer zum Rumpf; bestimmt mit der Lage der Stützen den Abstand der Innenkanten.' });
     button(g2.body, '+ Stütze', () => { const l = c.stands[c.stands.length - 1]; c.stands.push({ z: Math.round(l ? (+l.z || 0) + 200 : 100) }); RB(); });
     if (c.stands.length) button(g2.body, 'Letzte Stütze entfernen', () => { c.stands.pop(); if (c.sel === 's' + c.stands.length) c.sel = c.stands.length ? 's0' : 'jig'; RB(); });
     N(g2.body, 'Plattendicke (mm)', 't', { step: 1, min: 1 });
@@ -1629,6 +1752,9 @@
     N(g2.body, 'Überstand hinter der Endleiste (mm)', 'extR', { step: 1, min: 0 });
     N(g2.body, 'Auflage vorne tiefer als Nasenleiste (mm)', 'dropF', { step: 1, min: 0, hint: '0 = die Auflage umfasst die Nase bis auf Höhe der Nasenleiste. Größer = niedrigerer Rand vorne.' });
     N(g2.body, 'Auflage hinten tiefer als Endleiste (mm)', 'dropR', { step: 1, min: 0 });
+    subhead(g2.body, 'Trapezform');
+    N(g2.body, 'Unten eingerückt vorne (mm)', 'tapF', { step: 5, min: 0, hint: 'Die Stütze wird nach unten schmaler: Zwei Stützen passen gegeneinander gedreht dichter aufs Druckbett, sie brauchen weniger Material, und die Fußplatte wird kürzer. Die Schräge reicht vom Boden bis unter den Hakenarm (ohne Haken bis 5 mm unter die Auflage). 0 = senkrecht.' });
+    N(g2.body, 'Unten eingerückt hinten (mm)', 'tapR', { step: 5, min: 0, hint: 'Sitzen die Haken tief, wird die Schräge flach – dann die Haken höher setzen (Oberkante des Arms).' });
     BOOL(g2.body, 'Anschlag hinter der Endleiste', 'stopR', true, 'Ein Klotz hinter der Endleiste, der über die Endleiste hinausragt: Die Tragfläche kann nicht nach hinten rutschen (bei Anstellwinkel liegt die Endleiste tiefer, die Fläche drängt nach hinten).');
     if (p.stopR) {
       N(g2.body, 'Anschlag: Höhe über der Endleiste (mm)', 'stopH', { step: 0.5, min: 0.5 });
@@ -1661,7 +1787,7 @@
     const g5 = grp('Bohrschablone für den Rumpfanschluss', false, TAB, { key: 'tfstJig' });
     BOOL(g5.body, 'Bohrschablone', 'jig', true, 'Zwei Platten mit der Wurzelrippe (originale Profilkontur, Hülse und Bohrungen als Bohrführung), unten über eine Grundplatte verbunden. Der Rumpf kommt dazwischen, dann wird durch die Platten gebohrt.');
     if (p.jig) {
-      const src = G ? rootSource(G) : null;
+      const src = src0;
       hint(g5.body, src && src.from === 'stegh' ? 'Wurzel aus „Steghöhen“: Wurzelrippe in ihrer Ebene (auch schräg) mit Hülse und Bohrungen.' : 'Ohne Einstellungen im Reiter „Steghöhen“ nur das Wurzelprofil ohne Ausnehmungen.');
       hint(g5.body, 'Höhe und Anstellwinkel kommen aus „Lage der Tragfläche“: Die Platten decken sich genau mit der Wurzel der Tragfläche auf den Stützen.');
       N(g5.body, 'Plattendicke (mm)', 'jt', { step: 1, min: 1, hint: 'Dicke Platten führen den Bohrer besser.' });
@@ -1677,7 +1803,8 @@
           ? 'Gleiche Werte wie in „Steghöhen“ → Wurzelrippe: Wurzelrippe der Tragfläche und Schablone bleiben deckungsgleich. Um so viel rücken Nase und Endleiste nach außen; verschieden = schräg (z. B. Rumpf mit Einschnürung). Winkel: + = Endleiste bleibt, − = Nase bleibt.'
           : 'Um so viel rücken Nase und Endleiste der Wurzel nach außen; verschieden = schräg (z. B. Rumpf mit Einschnürung). Winkel: + = Endleiste bleibt, − = Nase bleibt.');
       }
-      N(g5.body, 'Lichter Abstand vorne (mm)', 'dF', { step: 1, min: 0, hint: 'Innen zwischen den Platten an der Nasenleiste = Rumpfbreite dort.' });
+      // baut die Seitenleiste neu: der Abstand der Innenkanten der Stützen hängt davon ab
+      numRow(g5.body, 'Lichter Abstand vorne (mm)', () => c.dF, v => { c.dF = v; RB(); }, { step: 1, min: 0, norender: true, enter: true, hint: 'Innen zwischen den Platten an der Nasenleiste = Rumpfbreite dort.' });
       BOOL(g5.body, 'Abstand hinten aus der Schräge', 'dRAuto', true, 'Hinten = vorne + 2 × (Endleiste eingerückt − Nase eingerückt): Die Platten stehen genau wie die schräge Wurzel. Aus = Abstand hinten frei.');
       if (!p.dRAuto) N(g5.body, 'Lichter Abstand hinten (mm)', 'dR', { step: 1, min: 0, hint: 'Innen zwischen den Platten an der Endleiste.' });
       else if (src) hint(g5.body, T('Abstand hinten') + ': ' + fmt(Math.max(0, p.dF + 2 * (src.zT - src.zL))) + ' mm');

@@ -7,7 +7,9 @@
 (function () {
   'use strict';
   const { state, T } = App;
-  const TABS = new Set(['cockpit', 'decal', 'fraese', 'ausschnitt', 'schrift', 'form', 'vbf', 'ballast', 'srvr', 'rprob', 'rpss', 'model', 'stegh', 'servo', 'flz', 'tfst', 'bau', 'lam', 'rot']);
+  const TABS = new Set(['cockpit', 'decal', 'fraese', 'ausschnitt', 'schrift', 'form', 'vbf', 'ballast', 'srvr', 'rprob', 'rpss', 'model', 'stegh', 'servo', 'flz', 'tfst', 'bau', 'lam', 'rot', 'avl']);
+  // „Aerodynamik“ läuft nur mit, solange dort das Profilmenü offen ist (avlfoil.js): für die übrigen Eingaben gibt es dort kein Rückgängig.
+  const has = t => TABS.has(t) || (t === 'aero' && !!(window.AvlFoil && AvlFoil.menuOn && AvlFoil.menuOn('aero')));
   const MAX_STEPS = 100, MAX_KEY_SIZE = 5e6;   // größere Werte (eingebettete Netze/Bilder) laufen nicht mit
   const MG = '@modelGcode';                    // 3D-Modell: Segmentpaar/Platte liegen in state.modelGcode
   // Nur Ansicht/Auswahl: ändert sich mit, ist aber kein eigener Schritt.
@@ -40,6 +42,7 @@
     for (const k of new Set([...base.keys(), ...cur.keys()])) {
       const a = base.get(k), b = cur.get(k);
       if (a === b || VIEW_KEY.test(k)) continue;
+      if (tab === 'aero' && !/^(foilEd|aeroVisc)$/.test(k)) continue;   // dort nur das Profilmenü
       if (a === undefined && !/^[[{]/.test(b)) continue;   // Vorgabe erstmals angelegt
       diff.push([k, a, b]);
     }
@@ -69,6 +72,20 @@
     rebase();
   }
   function reset() { for (const k of Object.keys(hist)) delete hist[k]; touched = false; base = null; rebase(); }
+  // Änderung, die ein anderer Reiter an den Daten dieses Reiters vorgenommen hat (z. B. „Rumpf maßstäblich skalieren“ verschiebt
+  // die Lagen im Spanten-Bausatz), als Schritt dieses Reiters ablegen. before = { cfg-Schlüssel: Wert vorher }.
+  function record(tab, before) {
+    if (!has(tab) || !before) return;
+    const diff = [];
+    for (const k of Object.keys(before)) {
+      const a = before[k] === undefined ? undefined : strip(before[k]), b = state.cfg[k] === undefined ? undefined : strip(state.cfg[k]);
+      if (a !== b) diff.push([k, a, b]);
+    }
+    if (!diff.length) return;
+    const h = stack(tab); h.undo.push(diff); if (h.undo.length > MAX_STEPS) h.undo.shift();
+    h.redo.length = 0;
+    if (base) for (const [k, , b] of diff) { if (b === undefined) base.delete(k); else base.set(k, b); }
+  }
 
   const isField = el => !!el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
   const later = () => setTimeout(() => { if (touched) commit(); }, 0);   // nach den Handlern der Reiter
@@ -82,19 +99,19 @@
     // Klick in die Zeichenfläche beendet die Feldeingabe (sonst fängt das Feld das Strg+Z ab),
     // auch dort, wo ein Reiter das Standardverhalten unterdrückt. Das CAD führt sein Eingabefeld selbst.
     if (onCanvas && state.activeTab !== 'cad' && isField(document.activeElement)) document.activeElement.blur();
-    if (TABS.has(state.activeTab)) begin();
+    if (has(state.activeTab)) begin();
   }, true);
   window.addEventListener('mouseup', () => { if (touched) later(); }, true);
   window.addEventListener('click', () => { if (touched) later(); }, true);
-  document.addEventListener('input', () => { if (TABS.has(state.activeTab) && !touched) { gestureTab = state.activeTab; touched = true; } }, true);
-  document.addEventListener('change', () => { if (TABS.has(state.activeTab)) { gestureTab = state.activeTab; touched = true; later(); } }, true);
+  document.addEventListener('input', () => { if (has(state.activeTab) && !touched) { gestureTab = state.activeTab; touched = true; } }, true);
+  document.addEventListener('change', () => { if (has(state.activeTab)) { gestureTab = state.activeTab; touched = true; later(); } }, true);
   window.addEventListener('wheel', e => {   // Alt+Rad skaliert/dreht Hintergrundbilder
-    if (!e.altKey || !TABS.has(state.activeTab)) return;
+    if (!e.altKey || !has(state.activeTab)) return;
     if (!touched) begin();
     clearTimeout(wheelTimer); wheelTimer = setTimeout(later, 400);
   }, { passive: true, capture: true });
   window.addEventListener('keydown', e => {
-    if (!TABS.has(state.activeTab)) return;
+    if (!has(state.activeTab)) return;
     const inField = isField(document.activeElement);
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
       const k = e.key.toLowerCase();
@@ -107,9 +124,9 @@
     if (!inField && !e.repeat && !/^(Shift|Control|Alt|Meta)$/.test(e.key)) begin();
   }, true);
   window.addEventListener('keyup', e => {
-    if (!TABS.has(state.activeTab) || !touched) return;
+    if (!has(state.activeTab) || !touched) return;
     if (!isField(document.activeElement) || e.key === 'Enter') later();
   }, true);
 
-  Object.assign(App, { undoReset: reset, undoStep: step });
+  Object.assign(App, { undoReset: reset, undoStep: step, undoRecord: record });
 })();

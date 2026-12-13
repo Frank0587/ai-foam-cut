@@ -135,6 +135,14 @@ def main():
     xo = os.path.join(HERE, "XOPTFOIL", "xoptfoil2.exe")
     if os.path.isfile(xo):
         cmd += ["--add-binary", "%s;XOPTFOIL" % xo]
+    # avl.exe (Reiter „AVL“, avlrun sucht in _MEIPASS/AVL)
+    try:
+        import avlrun
+        av = avlrun.find_exe([HERE])
+    except ImportError:          # freie Fassung ohne AVL-Anbindung
+        av = None
+    if av and av.startswith(HERE):
+        cmd += ["--add-binary", "%s;AVL" % av]
     cmd.append(ENTRY)
 
     subprocess.run(cmd, cwd=HERE, check=True)

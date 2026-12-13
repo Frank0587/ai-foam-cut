@@ -573,7 +573,7 @@
     if (!h) return false;
     // Strak braucht ein gegebenes Profil weiter AUSSEN. Am äußersten Segment (bzw. wenn
     // außen nur noch Strak-Segmente folgen) gäbe es nur eine Kopie des Innenprofils —
-    // das überschrieb das geladene Randprofil (Rückmeldung Neil). Schalter dort weglassen.
+    // das überschrieb das geladene Randprofil (Rückmeldung Tester). Schalter dort weglassen.
     let hasOuter = false;
     for (let m = idx + 1; m < state.segments.length; m++) if (!state.segments[m].strak) { hasOuter = true; break; }
     if (!hasOuter && !h.strak) return false;
@@ -2419,12 +2419,16 @@
     if (App.srvrSidebar) App.srvrSidebar(side);   // Reiter „Servorahmen“ (srvr, optionales Feature)
 
     // --- Reiter „Rumpf" (rpro) und „Rumpf Spanten" (rprob), optionale Features ---
+    // Rumpf-Folgereiter (Spanten, Schnittspanten, Formenbau, Cockpit) holen über RumpfPro.api() das volle Rumpfmodell samt
+    // 3D-Netz: nur aufbauen, wenn ihr Reiter offen ist — switchView baut beim Wechsel dorthin neu (App.sideOnDemand). Sonst
+    // rechnete jeder Seitenleisten-Aufbau, auch im Reiter „Rumpf" nach jeder Änderung in der Seitenansicht, sekundenlang mit.
+    const onTab = (...t) => t.indexOf(state.activeTab) >= 0;
     if (App.rproSidebar) App.rproSidebar(side);
-    if (App.rprobSidebar) App.rprobSidebar(side);
-    if (App.rpssSidebar) App.rpssSidebar(side);   // Reiter „Rumpf Schnittspanten“ (optional)
-    if (App.rprofSidebar) App.rprofSidebar(side);
+    if (App.rprobSidebar && onTab('rprob')) App.rprobSidebar(side);
+    if (App.rpssSidebar && onTab('rpss', 'cad')) App.rpssSidebar(side);   // Reiter „Rumpf Schnittspanten“ (optional; in CAD nur der Rückweg)
+    if (App.rprofSidebar && onTab('rprof')) App.rprofSidebar(side);
     if (App.meshedSidebar) App.meshedSidebar(side);   // Reiter „3D-Bearbeitung“ (optional)
-    if (App.cockpitSidebar) App.cockpitSidebar(side);   // Reiter „Cockpit" (optional)
+    if (App.cockpitSidebar && onTab('cockpit')) App.cockpitSidebar(side);   // Reiter „Cockpit" (optional)
 
     // --- Reiter „Fräse" (fraese, optionales Feature) --------------------
     if (App.fraeseSidebar) App.fraeseSidebar(side);
@@ -2443,6 +2447,7 @@
 
     // --- Reiter „Aerodynamik" (aero, optionales Feature) ------------------
     if (App.aeroSidebar) App.aeroSidebar(side);
+    if (App.avlSidebar && state.activeTab === 'avl') App.avlSidebar(side);       // Reiter „AVL“ (optional)
 
     // --- Reiter „Auslegung" (ausl, optionales Feature) --------------------
     if (App.auslSidebar) App.auslSidebar(side);
@@ -3989,6 +3994,7 @@
 
   // ---- Registry: eigene Top-Level-Namen bereitstellen (automatisch) ----
   Object.assign(App, { kerfModeOf, kerfModeRow, kerfTrueRow, SWEEP_ROT_MODES, SWEEP_ROT_MODE_HINT });
+  App.sideOnDemand = ['rprob', 'rpss', 'rprof', 'cockpit', 'avl', 'aero'];   // Seitenleiste nur bei offenem Reiter (buildSidebarInner), switchView baut neu
   Object.assign(App, { AXIS_L, GRP_OPEN_DEFAULT, GRP_PALETTE, HINTS_KEY, MENU_COL_KEY, MENU_REG, NOTES_KEY, applyHintsMode });
   Object.assign(App, { applyMenuColor, applyMenuColors, applyNotesEnabled, applySidebarFilter, areaRow, blockCutLowRows, boolRow, buildModelGcodeSidebar, buildModelScene });
   Object.assign(App, { buildModelSidebar, buildModelStlSidebar, buildNotePop, buildPlateScene, buildPlateSidebar, buildSidebar, closeNotePop, decorateFields });
