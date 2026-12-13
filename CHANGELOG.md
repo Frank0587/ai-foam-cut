@@ -4,7 +4,10 @@ Alle nennenswerten Änderungen an **AI Foam Cut** werden hier dokumentiert.
 Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/).
 Neueste Einträge oben.
 
-## [Unveröffentlicht]
+## [2.17] — 2026-12-13
+
+### Browser-Variante zeigt die Versionsnummer (2026-12-13)
+- Die `AI-Foam-Cut.exe` zeigt in der Kopfzeile jetzt die Programmversion statt „Dev“. Die Beschreibungstexte sind wie im eigenen Fenster anfangs eingeklappt.
 
 ### XFOIL: Quellcode liegt bei (2026-12-13)
 - Der Quellcode von XFOIL 6.99 liegt jetzt als `XFOIL/xfoil6.99.tgz` im Repo (unverändert von der MIT-Seite). Der Lizenzhinweis nennt GPL Version 2 oder später.
