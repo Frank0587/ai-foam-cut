@@ -44,6 +44,7 @@
       const side = document.getElementById('side'); if (side) side.scrollTop = 0;
     }
     // Kernschneiden: ohne Aufriss, dafür größere Profil-Darstellung.
+    if (window.Flugdaten) { try { window.Flugdaten.onTab(name); } catch (e) { console.warn('Flugdaten', e); } }   // Kopfleiste und gemeinsame Werte der Aero-Reiter
     const stack = document.querySelector('#wingView .wing-stack');
     if (stack) stack.classList.toggle('core-mode', name === 'core');
     applyCoreSplit();                                  // Teilerbalken/Zeilenhöhe setzen
@@ -67,7 +68,7 @@
       else if (name === 'cad' && App.renderCad) App.renderCad();
       else if (name === 'model' && window.Model3D) Model3D.show();
       else if (name === 'meshed' && window.MeshEdit) MeshEdit.show();
-      else if (name === 'form' && window.Formenbau) Formenbau.show(); else if (name === 'vbf' && window.Verbinder) Verbinder.show(); else if (name === 'ballast' && window.Ballastbox) Ballastbox.show(); else if (name === 'srvr' && window.Servorahmen) Servorahmen.show();
+      else if (name === 'form' && window.Formenbau) Formenbau.show(); else if (name === 'vbf' && window.Verbinder) Verbinder.show(); else if (name === 'ballast' && window.Ballastbox) Ballastbox.show(); else if (name === 'srvr' && window.Servorahmen) Servorahmen.show(); else if (name === 'vak' && window.Vakuum) Vakuum.show(); else if (name === 'akkuw' && window.Akkuwechsel) Akkuwechsel.show(); else if (name === 'mspt' && window.Motorspant) Motorspant.show(); else if (name === 'kimp' && window.Klappimpeller) Klappimpeller.show(); else if (name === 'sschl' && window.Servoschlitten) Servoschlitten.show(); else if (name === 'pend' && window.Pendelruder) Pendelruder.show(); else if (name === 'skup' && window.Schleppkupplung) Schleppkupplung.show(); else if (name === 'trnb' && window.Trennebene) Trennebene.show(); else if (name === 'helg' && window.Rumpfhelling) Rumpfhelling.show();
       else if (name === 'rpro' && window.RumpfPro) RumpfPro.show();
       else if (name === 'rprob' && window.RproSpanten) RproSpanten.show(); else if (name === 'rpss' && window.RproSchnitte) RproSchnitte.show(); else if (name === 'rprof' && window.RproForm) RproForm.show(); else if (name === 'cockpit' && window.Cockpit) Cockpit.show();
       else if (name === 'fraese' && window.Fraese) Fraese.show();
@@ -87,7 +88,7 @@
     else if (name === 'servo' && window.Servos) Servos.show();
       else if (name === 'foildb' && window.FoilDB) FoilDB.show();
     else if (name === 'popt' && window.Profiloptimierung) window.Profiloptimierung.show();
-      else if (name === 'popt' && window.Profiloptimierung) window.Profiloptimierung.show();
+      else if (name === 'sauto' && window.StrakAuto) window.StrakAuto.show(); else if (name === 'svgl' && window.StrakVergl) window.StrakVergl.show();
     });
   }
   // Den gerade sichtbaren Reiter vollständig neu zeichnen (mit den aktuellen
@@ -97,6 +98,7 @@
   // sofort das neue Projekt zeigt. Die Fall-Liste spiegelt switchView() wider.
   function refreshActiveView() {
     const name = state.activeTab;
+    if (window.Flugdaten) window.Flugdaten.refresh();
     if (name === 'material' || name === 'matdb') renderMaterial();
     else if (name === 'wing' || name === 'core') render();
     else if (name === 'neg') { applyNegSplit(); renderNeg(); }
@@ -107,7 +109,7 @@
     else if (name === 'cad' && App.renderCad) App.renderCad();
     else if (name === 'model' && window.Model3D) Model3D.show();
     else if (name === 'meshed' && window.MeshEdit) MeshEdit.show();
-    else if (name === 'form' && window.Formenbau) Formenbau.show(); else if (name === 'vbf' && window.Verbinder) Verbinder.show(); else if (name === 'ballast' && window.Ballastbox) Ballastbox.show(); else if (name === 'srvr' && window.Servorahmen) Servorahmen.show();
+    else if (name === 'form' && window.Formenbau) Formenbau.show(); else if (name === 'vbf' && window.Verbinder) Verbinder.show(); else if (name === 'ballast' && window.Ballastbox) Ballastbox.show(); else if (name === 'srvr' && window.Servorahmen) Servorahmen.show(); else if (name === 'vak' && window.Vakuum) Vakuum.show(); else if (name === 'akkuw' && window.Akkuwechsel) Akkuwechsel.show(); else if (name === 'mspt' && window.Motorspant) Motorspant.show(); else if (name === 'kimp' && window.Klappimpeller) Klappimpeller.show(); else if (name === 'sschl' && window.Servoschlitten) Servoschlitten.show(); else if (name === 'pend' && window.Pendelruder) Pendelruder.show(); else if (name === 'skup' && window.Schleppkupplung) Schleppkupplung.show(); else if (name === 'trnb' && window.Trennebene) Trennebene.show(); else if (name === 'helg' && window.Rumpfhelling) Rumpfhelling.show();
     else if (name === 'rpro' && window.RumpfPro) RumpfPro.show();
     else if (name === 'rprob' && window.RproSpanten) RproSpanten.show(); else if (name === 'rpss' && window.RproSchnitte) RproSchnitte.show(); else if (name === 'rprof' && window.RproForm) RproForm.show(); else if (name === 'cockpit' && window.Cockpit) Cockpit.show();
     else if (name === 'fraese' && window.Fraese) Fraese.show();
@@ -127,10 +129,11 @@
     else if (name === 'servo' && window.Servos) Servos.show();
     else if (name === 'foildb' && window.FoilDB) FoilDB.show();
     else if (name === 'popt' && window.Profiloptimierung) window.Profiloptimierung.show();
+    else if (name === 'sauto' && window.StrakAuto) window.StrakAuto.show(); else if (name === 'svgl' && window.StrakVergl) window.StrakVergl.show();
     else if (name === 'cut' && App.renderBlock) App.renderBlock();
   }
   function wireUp() {
-    document.querySelectorAll('.tabs button[data-view]').forEach(b => b.onclick = () => switchView(b.dataset.view));
+    document.querySelectorAll('.tabs button[data-view]').forEach(b => b.onclick = () => switchView(window.Flugdaten ? window.Flugdaten.openLead(b.dataset.view) : b.dataset.view));
     // Reiter frei zu Aufklappmenüs gliedern (Einstellungen → Menüleiste); baut die
     // Leiste nach der gespeicherten Gliederung um — erst NACH der Klick-Verdrahtung.
     App.tabMenuInit();
@@ -419,7 +422,7 @@
       sel.onchange = () => { state.cfg.ribShow = sel.value; document.querySelectorAll('select[data-show]').forEach(s => s.value = sel.value); render(); };
     });
     window.addEventListener('resize', render);
-    window.addEventListener('resize', () => { if (window.Model3D && state.activeTab === 'model') Model3D.resize(); if (window.MeshEdit && state.activeTab === 'meshed') MeshEdit.resize(); if (window.Formenbau && state.activeTab === 'form') Formenbau.resize(); if (window.Verbinder && state.activeTab === 'vbf') Verbinder.resize(); if (window.Ballastbox && state.activeTab === 'ballast') Ballastbox.resize(); if (window.Servorahmen && state.activeTab === 'srvr') Servorahmen.resize(); if (window.Staender && state.activeTab === 'tfst') Staender.resize(); if (window.RumpfPro && state.activeTab === 'rpro') RumpfPro.resize(); if (window.RproSpanten && state.activeTab === 'rprob') RproSpanten.show(); if (window.RproSchnitte && state.activeTab === 'rpss') RproSchnitte.show(); if (window.RproForm && state.activeTab === 'rprof') RproForm.resize(); if (window.Cockpit && state.activeTab === 'cockpit') Cockpit.resize(); if (window.Fraese && state.activeTab === 'fraese') Fraese.resize(); if (window.Schrift && state.activeTab === 'schrift') Schrift.resize(); if (window.Ausschnitt && state.activeTab === 'ausschnitt') Ausschnitt.resize(); if (window.Decals && state.activeTab === 'decal') Decals.resize(); if (window.Aero && state.activeTab === 'aero') Aero.resize(); });
+    window.addEventListener('resize', () => { if (window.Model3D && state.activeTab === 'model') Model3D.resize(); if (window.MeshEdit && state.activeTab === 'meshed') MeshEdit.resize(); if (window.Formenbau && state.activeTab === 'form') Formenbau.resize(); if (window.Verbinder && state.activeTab === 'vbf') Verbinder.resize(); if (window.Ballastbox && state.activeTab === 'ballast') Ballastbox.resize(); if (window.Servorahmen && state.activeTab === 'srvr') Servorahmen.resize(); if (window.Vakuum && state.activeTab === 'vak') Vakuum.resize(); if (window.Motorspant && state.activeTab === 'mspt') Motorspant.resize(); if (window.Klappimpeller && state.activeTab === 'kimp') Klappimpeller.resize(); if (window.Servoschlitten && state.activeTab === 'sschl') Servoschlitten.resize(); if (window.Pendelruder && state.activeTab === 'pend') Pendelruder.resize(); if (window.Schleppkupplung && state.activeTab === 'skup') Schleppkupplung.resize(); if (window.Trennebene && state.activeTab === 'trnb') Trennebene.resize(); if (window.Rumpfhelling && state.activeTab === 'helg') Rumpfhelling.resize(); if (window.Akkuwechsel && state.activeTab === 'akkuw') Akkuwechsel.resize(); if (window.Staender && state.activeTab === 'tfst') Staender.resize(); if (window.RumpfPro && state.activeTab === 'rpro') RumpfPro.resize(); if (window.RproSpanten && state.activeTab === 'rprob') RproSpanten.show(); if (window.RproSchnitte && state.activeTab === 'rpss') RproSchnitte.show(); if (window.RproForm && state.activeTab === 'rprof') RproForm.resize(); if (window.Cockpit && state.activeTab === 'cockpit') Cockpit.resize(); if (window.Fraese && state.activeTab === 'fraese') Fraese.resize(); if (window.Schrift && state.activeTab === 'schrift') Schrift.resize(); if (window.Ausschnitt && state.activeTab === 'ausschnitt') Ausschnitt.resize(); if (window.Decals && state.activeTab === 'decal') Decals.resize(); if (window.Aero && state.activeTab === 'aero') Aero.resize(); });
   }
 
   // Beim Start: gespeicherte Maschinen-/Werkstoff-Einstellungen laden.

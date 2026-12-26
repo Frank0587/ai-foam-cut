@@ -21,7 +21,7 @@
   const T = s => (window.I18N ? window.I18N.t(s) : s);
   const RAW = s => (window.DrawTheme && typeof s === 'string') ? DrawTheme.raw(s) : s;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const DEF = { fusOn: true, fusCol: '#e8ecf0', tailCol: '#e8ecf0', canoOwn: false, canoCol: '#2e4f73', decals: true, attach: true, clip: true, gap: 1, parts: [],
+  const DEF = { fusOn: true, fusCol: '#e8ecf0', tailCol: '#e8ecf0', canoOwn: false, canoCol: '#2e4f73', decals: true, attach: true, clip: true, gap: 1, kimp: true, kimpFl: true, parts: [],
     f5: { unit: 'm', nc: 20, ns: 24, fx: 60, fs: 32 } };
   const ROLES = [['wing', 'Tragfläche'], ['htail', 'Höhenleitwerk (auch V-Leitwerk)'], ['vtail', 'Seitenleitwerk'], ['off', 'nicht zeigen']];
   const PAL = ['#f2f2f2', '#e0b030', '#d04a3a', '#3c7fd0', '#4aa060'];
@@ -86,6 +86,7 @@
       }
       const f = s / A.tot; return z < 0 || Object.is(z, -0) ? 0.5 - 0.5 * f : 0.5 + 0.5 * f;
     };
+    fusUV = (x, y, z) => [(x - a.x0) / L, vOf(x, y, z)];
     const conv = (ms, name, tex) => {
       const m = newMesh(name, false), n = ms.pos.length / 3; m.P = Array.from(ms.pos); m.N = ms.nrm; m.tex = tex ? 'fus' : null;
       for (let i = 0; i < n; i++) {
@@ -400,6 +401,29 @@
   // ---------- Anzeige (WebGL2) ---------------------------------------------------------------------
   let win = null, cv = null, info = null, model = null, gl = null, prog = null, draws = [], texs = {}, ext = 1, ctr = [0, 0, 0];
   const cam = { yaw: -0.6, pitch: 0.35, zoom: 1, px: 0, py: 0, piv: null };
+  // Klappimpeller (klappimpeller.js, optional): Körper einmal hochladen, Bewegung nur über Matrizen
+  let texFus = null, fusUV = null, kBtn = null, kRig = null, kDraws = [], kPos = 100, kAnim = 0;
+  function kimpUpload() {
+    kDraws.forEach(d => { gl.deleteVertexArray(d.vao); d.bufs.forEach(b => gl.deleteBuffer(b)); }); kDraws = []; kRig = null;
+    if (cfg().kimp && window.Klappimpeller && Klappimpeller.rig) { try { kRig = Klappimpeller.rig(); } catch (e) { console.error('Klappimpeller:', e); } }
+    if (kBtn) kBtn.style.display = kRig && kRig.items ? '' : 'none'; if (!kRig || !kRig.items) return;
+    const by = {}, fc = hex(cfg().fusCol); kRig.items.forEach(q => { const fl = q.key === 'kr' || q.key === 'kl'; if (fl && !cfg().kimpFl) return; const k = q.key + (q.skin ? '|skin' : ''); (by[k] = by[k] || []).push(fl ? { v: q.v, col: fc } : q); });
+    for (const key in by) {
+      const n = by[key].reduce((s, q) => s + q.v.length, 0), P = new Float32Array(n), N = new Float32Array(n), C = new Float32Array(n), skin = /skin/.test(key) && fusUV && texFus ? new Float32Array(n / 3 * 2) : null; let o = 0;
+      by[key].forEach(q => { const v = q.v; for (let i = 0; i + 8 < v.length; i += 9) { const ux = v[i + 3] - v[i], uy = v[i + 4] - v[i + 1], uz = v[i + 5] - v[i + 2], wx = v[i + 6] - v[i], wy = v[i + 7] - v[i + 1], wz = v[i + 8] - v[i + 2]; let nn = [uy * wz - uz * wy, uz * wx - ux * wz, ux * wy - uy * wx]; const l = Math.hypot(nn[0], nn[1], nn[2]) || 1; for (let k = 0; k < 9; k++) { P[o] = v[i + k]; N[o] = nn[k % 3] / l; C[o++] = q.col[k % 3]; } } });
+      if (skin) for (let i = 0; i < n / 3; i++) { const q = fusUV(P[3 * i] + kRig.X0, P[3 * i + 1] + kRig.zm, P[3 * i + 2]); skin[2 * i] = q[0]; skin[2 * i + 1] = q[1]; }   // P in Lage „geschlossen“, längs um X0 versetzt
+      const vao = gl.createVertexArray(), bufs = []; gl.bindVertexArray(vao); [['aP', P, 3], ['aN', N, 3], ['aC', C, 3]].concat(skin ? [['aT', skin, 2]] : []).forEach(([nm, data, sz]) => { const b = gl.createBuffer(), l = gl.getAttribLocation(prog, nm); bufs.push(b); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, sz, gl.FLOAT, false, 0, 0); });
+      kDraws.push({ vao, bufs, key: key.split('|')[0], tex: skin ? texFus : null, n: o / 3 });
+    }
+    gl.bindVertexArray(null);
+  }
+  function kimpDraw(R, C0) {   // Punkt = D·p + t: uR' = R·D, uC' = Dᵀ·(C0 − t)
+    if (!kRig || !kDraws.length) return; const M = kRig.mats(kPos), u = n => gl.getUniformLocation(prog, n); kDraws.forEach(d => { const m = M[d.key]; if (!m) return; gl.uniform1f(u('uUse'), d.tex ? 1 : 0); gl.bindTexture(gl.TEXTURE_2D, d.tex ? d.tex.t : texs._none); if (d.tex) gl.uniform4f(u('uM'), d.tex.m[0], d.tex.m[1], d.tex.m[2], d.tex.m[3]);
+      if (m.length === 12) { const e = [0, 1, 2].map(k => C0[k] - m[9 + k]), D = []; for (let c = 0; c < 3; c++) for (let n = 0; n < 3; n++) D.push(R[n] * m[3 * c] + R[3 + n] * m[3 * c + 1] + R[6 + n] * m[3 * c + 2]); gl.uniformMatrix3fv(u('uR'), false, D); gl.uniform3f(u('uC'), ...[0, 1, 2].map(c => m[3 * c] * e[0] + m[3 * c + 1] * e[1] + m[3 * c + 2] * e[2])); gl.bindVertexArray(d.vao); gl.drawArrays(gl.TRIANGLES, 0, d.n); return; }
+      const a = m[2] * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), dx = C0[0] - m[0], dy = C0[1] - m[1], col = (x, y) => [0, 1, 2].map(i => R[i] * x + R[3 + i] * y);
+      gl.uniformMatrix3fv(u('uR'), false, [...col(c, s), ...col(-s, c), R[6], R[7], R[8]]); gl.uniform3f(u('uC'), c * dx + s * dy, -s * dx + c * dy, C0[2]); gl.bindVertexArray(d.vao); gl.drawArrays(gl.TRIANGLES, 0, d.n); });
+  }
+  function kimpToggle() { const a = kPos, b = a > 50 ? 0 : 100, t0 = Date.now(), id = ++kAnim, step = () => { if (id !== kAnim) return; const f = Math.min(1, (Date.now() - t0) / 1800); kPos = a + (b - a) * f; draw(); if (f < 1) setTimeout(step, 16); else if (App.buildSidebar && state.activeTab === 'flz') App.buildSidebar(); }; step(); }
   function build() {
     const host = document.getElementById('flzView');
     win = document.createElement('div'); win.style.cssText = 'position:absolute;inset:0';
@@ -409,14 +433,15 @@
     const btn = (t, tt, fn, pr) => { const b = document.createElement('button'); b.textContent = T(t); b.title = T(tt); b.onclick = fn; if (pr) b.className = 'primary'; bar.appendChild(b); return b; };
     btn('flow5-Netz…', 'Netz für flow5 aus dem Modell ableiten, in eigenem Fenster prüfen und als STL speichern', () => exportFlow5(), true);
     btn('Neu aufbauen', 'Tragflächen neu aus dem Formenbau holen (nach Änderungen in anderen Reitern)', () => { stackCache = null; refresh(); });
+    kBtn = btn('⇅ Impeller ein-/ausfahren', 'Klappimpeller ein- bzw. ausfahren', () => kimpToggle()); kBtn.style.display = 'none';
     btn('⬚ Einpassen', 'Ansicht zurücksetzen (auch Doppelklick)', () => { reset(); draw(); });
     win.append(cv, info, bar); host.appendChild(win);
     gl = cv.getContext('webgl2', { antialias: true, alpha: false, depth: true, preserveDrawingBuffer: true });
     if (!gl) { info.textContent = T('WebGL2 nicht verfügbar.'); return; }
     const sh = (t, s) => { const o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); return o; };
     prog = gl.createProgram();
-    gl.attachShader(prog, sh(gl.VERTEX_SHADER, '#version 300 es\nin vec3 aP;in vec3 aN;in vec3 aC;in vec2 aT;uniform mat3 uR;uniform vec3 uC;uniform vec3 uS;uniform vec2 uO;uniform vec4 uM;out vec3 vN;out vec3 vC;out vec2 vT;void main(){vec3 q=uR*(aP-uC);vN=uR*aN;vC=aC;vT=vec2((aT.x-uM.x)*uM.z,(aT.y-uM.y)*uM.w);gl_Position=vec4(q.x*uS.x+uO.x,q.y*uS.y+uO.y,-q.z*uS.z,1.0);}'));
-    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, '#version 300 es\nprecision highp float;in vec3 vN;in vec3 vC;in vec2 vT;uniform sampler2D uTex;uniform float uUse;out vec4 o;void main(){vec3 n=normalize(vN);float d=abs(dot(n,normalize(vec3(0.25,0.45,0.86))));vec4 t=texture(uTex,vT);vec3 c=mix(vC,t.rgb,t.a*uUse);o=vec4(c*(0.40+0.62*d),1.0);}'));
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, '#version 300 es\nin vec3 aP;in vec3 aN;in vec3 aC;in vec2 aT;uniform mat3 uR;uniform vec3 uC;uniform vec3 uS;uniform vec2 uO;uniform vec4 uM;out vec3 vN;out vec3 vC;out vec2 vT;out vec3 vP;void main(){vP=aP;vec3 q=uR*(aP-uC);vN=uR*aN;vC=aC;vT=vec2((aT.x-uM.x)*uM.z,(aT.y-uM.y)*uM.w);gl_Position=vec4(q.x*uS.x+uO.x,q.y*uS.y+uO.y,-q.z*uS.z,1.0);}'));
+    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, '#version 300 es\nprecision highp float;in vec3 vN;in vec3 vC;in vec2 vT;in vec3 vP;uniform sampler2D uTex;uniform float uUse;uniform vec4 uCut;uniform float uCy;out vec4 o;void main(){if(vP.x>uCut.x&&vP.x<uCut.y&&abs(vP.z)<uCut.z&&vP.y>uCy&&uCut.w>0.5)discard;vec3 n=normalize(vN);float d=abs(dot(n,normalize(vec3(0.25,0.45,0.86))));vec4 t=texture(uTex,vT);vec3 c=mix(vC,t.rgb,t.a*uUse);o=vec4(c*(0.40+0.62*d),1.0);}'));
     gl.linkProgram(prog);
     let d = null;
     cv.addEventListener('mousedown', e => { d = { x: e.clientX, y: e.clientY, yaw: cam.yaw, pitch: cam.pitch, px: cam.px, py: cam.py, pan: e.button === 2 || e.button === 1 || e.ctrlKey }; });
@@ -499,7 +524,7 @@
   function upload() {
     draws.forEach(d => { gl.deleteVertexArray(d.vao); d.bufs.forEach(b => gl.deleteBuffer(b)); }); draws = [];
     if (!model) return;
-    const tx = makeTextures();
+    const tx = makeTextures(); texFus = tx.fus || null;
     let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
     model.meshes.forEach(m => {
       const n = m.P.length / 3, P = m.P, I = m.I, N = m.N ? new Float32Array(m.N) : new Float32Array(3 * n);
@@ -519,7 +544,7 @@
       const all = [], parts = [];
       for (const g in byG) { parts.push({ g: +g, off: all.length * 4, n: byG[g].length }); for (const v of byG[g]) all.push(v); }
       const ib = gl.createBuffer(); bufs.push(ib); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(all), gl.STATIC_DRAW);
-      parts.forEach(p => { const t = m.tex === 'fus' ? tx.fus : p.g === 2 ? tx[m.tex + 'top'] : p.g === 3 ? tx[m.tex + 'bot'] : null; draws.push({ vao, bufs: draws.some(d => d.vao === vao) ? [] : bufs, off: p.off, n: p.n, tex: t }); });
+      parts.forEach(p => { const t = m.tex === 'fus' ? tx.fus : p.g === 2 ? tx[m.tex + 'top'] : p.g === 3 ? tx[m.tex + 'bot'] : null; draws.push({ fus: m.tex === 'fus', vao, bufs: draws.some(d => d.vao === vao) ? [] : bufs, off: p.off, n: p.n, tex: t }); });
     });
     ctr = [0, 1, 2].map(j => (lo[j] + hi[j]) / 2); ext = Math.max(1, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2);
     if (cam.piv && Math.hypot(cam.piv[0] - ctr[0], cam.piv[1] - ctr[1], cam.piv[2] - ctr[2]) > 1.5 * ext) { cam.piv = null; cam.px = cam.py = 0; }
@@ -533,7 +558,8 @@
     if (!draws.length) return;
     gl.useProgram(prog);
     const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw), cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch), s = scale();
-    gl.uniformMatrix3fv(gl.getUniformLocation(prog, 'uR'), false, [cy, sp * sy, -cp * sy, 0, cp, sp, sy, -sp * cy, cp * cy]);
+    const R = [cy, sp * sy, -cp * sy, 0, cp, sp, sy, -sp * cy, cp * cy], uCut = gl.getUniformLocation(prog, 'uCut'), kc = kRig && kRig.cut && (kPos > 0.5 || cfg().kimpFl) ? kRig.cut : null; gl.uniform1f(gl.getUniformLocation(prog, 'uCy'), kc ? kc.y : 0);
+    gl.uniformMatrix3fv(gl.getUniformLocation(prog, 'uR'), false, R);
     gl.uniform3fv(gl.getUniformLocation(prog, 'uC'), center());
     gl.uniform2f(gl.getUniformLocation(prog, 'uO'), cam.px, cam.py);
     gl.uniform3f(gl.getUniformLocation(prog, 'uS'), s.sx, s.sy, (cam.piv ? 0.25 : 0.5) / ext);
@@ -541,17 +567,19 @@
     const uUse = gl.getUniformLocation(prog, 'uUse'), uM = gl.getUniformLocation(prog, 'uM');
     if (!texs._none) { texs._none = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, texs._none); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); }
     draws.forEach(d => {
+      if (kc && d.fus) gl.uniform4f(uCut, kc.x0, kc.x1, kc.w, 1); else gl.uniform4f(uCut, 0, 0, 0, 0);
       gl.bindVertexArray(d.vao);
       gl.bindTexture(gl.TEXTURE_2D, d.tex ? d.tex.t : texs._none); gl.uniform1f(uUse, d.tex ? 1 : 0);
       const m = d.tex ? d.tex.m : [0, 0, 1, 1]; gl.uniform4f(uM, m[0], m[1], m[2], m[3]);
       gl.drawElements(gl.TRIANGLES, d.n, gl.UNSIGNED_INT, d.off);
     });
+    gl.uniform4f(uCut, 0, 0, 0, 0); kimpDraw(R, center());
   }
   const VIEW_Q = { nc: 80, ns: 120, fx: 140, fs: 96, view: true };
   function refresh() {
     if (!win) return;
     try { model = buildModel(VIEW_Q); } catch (e) { console.error('Flugzeug gesamt:', e); model = { meshes: [], warn: [String(e)] }; }
-    if (gl) upload();
+    if (gl) { upload(); kimpUpload(); }
     showInfo(); draw();
   }
   function showInfo() {
@@ -559,7 +587,7 @@
     const f1 = v => (Math.round(v * 10) / 10).toLocaleString();
     let s = '<b>' + T('Flugzeug gesamt') + '</b> — ' + model.meshes.length + ' ' + T('Bauteile');
     if (model.ref) s += '<br>' + T('Bezugswerte für flow5 (Haupttragfläche)') + ': ' + T('Fläche') + ' ' + f1(model.ref.S / 1e4) + ' dm² · ' + T('Bezugsflügeltiefe') + ' ' + f1(model.ref.mac) + ' mm · ' + T('Spannweite') + ' ' + f1(model.ref.span) + ' mm';
-    model.warn.forEach(w => { s += '<br><span style="color:#e0a040">⚠ ' + w + '</span>'; });
+    (kRig && kRig.err ? [T('Klappimpeller') + ': ' + kRig.err] : []).concat(model.warn).forEach(w => { s += '<br><span style="color:#e0a040">⚠ ' + w + '</span>'; });
     s += '<br><span style="opacity:.7">' + T('Ziehen = drehen · Rad = Zoom · rechte Taste = schieben · Doppelklick = einpassen') + '</span>';
     info.innerHTML = s;
   }
@@ -685,11 +713,22 @@
     const g0 = grp('Flugzeug gesamt', true, 'flz', { key: 'flzMain', alwaysOpen: true });
     hint(g0.body, 'Rumpf aus dem Reiter „Rumpf“, Tragflächen mit Randbogen/Winglet aus dem Formenbau (je Tragfläche). Jede Tragfläche bekommt eine Rolle, eine Lage am Rumpf und eigene Farben.');
     boolRow(g0.body, 'Rumpf zeigen', () => c.fusOn, v => { c.fusOn = v; RD(); });
+    if (window.RumpfPro && RumpfPro.canopyTypes) RumpfPro.canopyTypes.row(g0.body, RB);
     colRow(g0.body, 'Farbe Rumpf', () => c.fusCol, v => { c.fusCol = v; });
     colRow(g0.body, 'Farbe Leitwerk', () => c.tailCol || c.fusCol, v => { c.tailCol = v; });
     boolRow(g0.body, 'Kabinenhaube eigene Farbe', () => c.canoOwn, v => { c.canoOwn = v; RB(); });
     if (c.canoOwn) colRow(g0.body, 'Farbe Kabinenhaube', () => c.canoCol, v => { c.canoCol = v; });
     boolRow(g0.body, 'Decals zeigen', () => c.decals, v => { c.decals = v; RD(); });
+    if (window.Klappimpeller && Klappimpeller.rig && state.cfg.foldFan) {
+      const g = grp('Klappimpeller', true, 'flz', { key: 'flzKimp' });
+      if (state.cfg.foldFan.src !== 'fus') hint(g.body, 'Zum Anzeigen im Reiter „Klappimpeller“ den Rumpfquerschnitt „Aus dem Reiter ‚Rumpf‘“ wählen und die Mechanik im Rumpf positionieren.');
+      else {
+        boolRow(g.body, 'Klappimpeller zeigen', () => c.kimp, v => { c.kimp = v; RB(); });
+        if (c.kimp) boolRow(g.body, 'Klappen oder Deckel zeigen', () => c.kimpFl, v => { c.kimpFl = v; RD(); });
+        if (c.kimp) { numRow(g.body, 'Ausgefahren (%)', () => Math.round(kPos), v => { kAnim++; kPos = clamp(v, 0, 100); draw(); }, { step: 5, min: 0, max: 100, norender: true }); const r = document.createElement('div'); r.className = 'row'; const s = document.createElement('input'); s.type = 'range'; s.min = 0; s.max = 100; s.value = kPos; s.title = T('Ein- und ausklappen'); s.style.cssText = 'flex:1;width:100%'; s.oninput = () => { kAnim++; kPos = +s.value; const q = r.previousElementSibling && r.previousElementSibling.querySelector('input'); if (q) q.value = s.value; draw(); }; r.appendChild(s); g.body.appendChild(r); }
+      }
+      side.appendChild(g.g);
+    }
     side.appendChild(g0.g);
 
     for (let i = 0; i < wingCount(); i++) {
@@ -723,5 +762,5 @@
   }
 
   App.flzSidebar = flzSidebar;
-  window.Flugzeug = { show, refresh, resize: draw, draw, exportFlow5, texCanvases, VIEW_Q, _test: { buildModel, fusFlow5, preview, checkMesh, wingSurface, resampleRing, fusGrid, stlOf, cfg, model: () => model, cam } };
+  window.Flugzeug = { show, refresh, resize: draw, draw, exportFlow5, texCanvases, VIEW_Q, _test: { buildModel, fusFlow5, preview, checkMesh, kimp: v => { if (v !== undefined) { kPos = v; draw(); } return { pos: kPos, rig: kRig, n: kDraws.length }; }, wingSurface, resampleRing, fusGrid, stlOf, cfg, model: () => model, cam } };
 })();

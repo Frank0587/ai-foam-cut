@@ -169,6 +169,7 @@
     if (dr.type === 'mirror') return dr.p2 || dr.p1 || null;
     if (dr.type === 'offset') return dr.dp0 || null;
     if (dr.type === 'rotate' || dr.type === 'scale' || dr.type === 'stretch') return dr.base || null;
+    if (dr.type === 'bgrot') return (dr.phase === 'ref2' ? dr.r1 : dr.base) || null;
     if (dr.type === 'align') return dr.t2 || dr.s2 || dr.t1 || dr.s1 || null;
     if (dr.type === 'zoom') return dr.p0 || null;
     if (dr.type === 'xline') return dr.p1 || null;
@@ -476,6 +477,16 @@
         const bg = cadBgCur(); if (bg) { bg.x += wpt.x - dr.base.x; bg.y += wpt.y - dr.base.y; cadLog(T('Bild verschoben.')); }
         dr.phase = 'pick'; dr.base = null; App.buildSidebar(); break;
       }
+      case 'bgrot': {
+        // Bild drehen wie ein CAD-Objekt: Bild wählen, Basispunkt, Winkel (oder Referenz über zwei Punkte auf dem Bild).
+        const dr = ed.draft; if (!dr) break;
+        if (dr.phase === 'pick') { const i = cadBgHit(wpt); if (i < 0) { cadFlash('Kein Bild an dieser Stelle.'); return; } d.bgSel = i; dr.phase = 'base'; App.buildSidebar(); break; }
+        if (dr.phase === 'base') { dr.base = wpt; dr.phase = 'angle'; break; }
+        if (dr.phase === 'ref1') { dr.r1 = wpt; dr.phase = 'ref2'; break; }
+        if (cadDist(dr.phase === 'ref2' ? dr.r1 : dr.base, wpt) < 1e-9) return;
+        if (dr.phase === 'ref2') { dr.r2 = wpt; dr.phase = 'refnew'; break; }
+        cadFinishBgRotate(cadBgRotAngle(dr, wpt)); return;
+      }
       case 'bgref': {
         // Bild über Referenzlänge skalieren: zwei Punkte auf dem Bild, dann wahre Länge tippen
         // (oder dritten Punkt klicken: Abstand Punkt 1 -> Punkt 3). Punkt 1 bleibt fest.
@@ -516,6 +527,7 @@
     line: 'line', linie: 'line', pline: 'polyline', polylinie: 'polyline', circle: 'circle', kreis: 'circle', rectangle: 'rect', rechteck: 'rect', spline: 'spline',
     move: 'move', schieben: 'move', copy: 'copy', kopieren: 'copy', ellipse: 'ellipse', trim: 'trim', stutzen: 'trim', mirror: 'mirror', spiegeln: 'mirror',
     erase: 'erase', löschen: 'erase', e: 'erase', select: 'select', dist: 'measure', messen: 'measure', arc: 'arc', bogen: 'arc',
+    bdr: 'bgrot', 'bild drehen': 'bgrot', bilddrehen: 'bgrot',
     dr: 'rotate', ro: 'rotate', rotate: 'rotate', drehen: 'rotate',
     sk: 'scale', sc: 'scale', scale: 'scale', skalieren: 'scale',
     ab: 'fillet', f: 'fillet', fillet: 'fillet', abrunden: 'fillet',
@@ -578,6 +590,20 @@
   }
   // Bild um Faktor k um den Festpunkt f skalieren (Referenzlänge).
   function cadBgScaleAbout(bg, f, k) { bg.scale *= k; bg.x = f.x + (bg.x - f.x) * k; bg.y = f.y + (bg.y - f.y) * k; }
+  // Bild um den Winkel a (rad, + = gegen den Uhrzeigersinn) um den Festpunkt f drehen -> neue Lage.
+  function cadBgRotated(bg, f, a) {
+    const q = cadRot(f, a)(bg), r = (((bg.rot || 0) + a / D2R) % 360 + 540) % 360 - 180;
+    return { x: q.x, y: q.y, rot: +(r === -180 ? 180 : r).toFixed(6) };
+  }
+  // Drehwinkel des laufenden Befehls „Bild drehen" zum Punkt p.
+  function cadBgRotAngle(dr, p) { return cadAng(dr.base, p) - (dr.phase === 'refnew' ? cadAng(dr.r1, dr.r2) : 0); }
+  function cadBgRotDraft() { return { type: 'bgrot', phase: cadBgs().length > 1 ? 'pick' : 'base', base: null, r1: null, r2: null }; }
+  function cadFinishBgRotate(a) {
+    const bg = cadBgCur(), dr = state.cad.edit.draft; if (!bg) return;
+    Object.assign(bg, cadBgRotated(bg, dr.base, a));
+    cadLog(T('Bild gedreht um ') + (a / D2R).toFixed(2) + '°');
+    state.cad.edit.draft = cadBgRotDraft(); App.buildSidebar(); renderCad();
+  }
   function cadLoadBgImage(file) {
     const rd = new FileReader();
     rd.onload = () => {
@@ -611,8 +637,8 @@
       sl.value = state.cad.bgSel; sl.onchange = () => { state.cad.bgSel = +sl.value; App.buildSidebar(); renderCad(); };
       g.body.appendChild(sl);
     }
-    const tb = document.createElement('div'); tb.style.cssText = 'display:flex;gap:4px;margin:6px 0';
-    [['bgmove', 'Bild verschieben'], ['bgref', 'Referenzlänge']].forEach(([id, l]) => {
+    const tb = document.createElement('div'); tb.style.cssText = 'display:flex;gap:4px;margin:6px 0;flex-wrap:wrap';
+    [['bgmove', 'Bild verschieben'], ['bgrot', 'Bild drehen'], ['bgref', 'Referenzlänge']].forEach(([id, l]) => {
       const b = document.createElement('button'); b.textContent = T(l); b.style.flex = '1';
       if (state.cad.edit.tool === id) b.classList.add('primary');
       b.onclick = () => cadSetTool(id); tb.appendChild(b);
@@ -632,7 +658,7 @@
   }
   // Objektfang „Mitte zwischen 2 Punkten": nach dem Start liefern die nächsten
   // zwei Punkte (Klick ODER Koordinaten) ihren Mittelpunkt an das aktive Werkzeug.
-  function cadIsPointTool(t) { return ['line', 'rect', 'circle', 'ellipse', 'arc', 'polyline', 'spline', 'splinetan', 'move', 'copy', 'mirror', 'measure', 'offset', 'rotate', 'scale', 'align', 'array', 'stretch', 'fillet', 'chamfer', 'extend', 'break', 'point', 'xline', 'polygon', 'dim', 'origin', 'zoom', 'area', 'layer', 'matchprop', 'explode', 'reverse', 'bgmove', 'bgref'].indexOf(t) >= 0; }
+  function cadIsPointTool(t) { return ['line', 'rect', 'circle', 'ellipse', 'arc', 'polyline', 'spline', 'splinetan', 'move', 'copy', 'mirror', 'measure', 'offset', 'rotate', 'scale', 'align', 'array', 'stretch', 'fillet', 'chamfer', 'extend', 'break', 'point', 'xline', 'polygon', 'dim', 'origin', 'zoom', 'area', 'layer', 'matchprop', 'explode', 'reverse', 'bgmove', 'bgrot', 'bgref'].indexOf(t) >= 0; }
   // =====================================================================
   //  Erweiterte 2D-Befehle: Drehen, Skalieren, Ausrichten, Reihe, Strecken,
   //  Abrunden, Fasen, Dehnen, Bruch, Punkt, Hilfslinie, Polygon, Bemaßung,
@@ -1008,6 +1034,10 @@
   function cadNumInput(dr, num) {
     const ed = state.cad.edit, t = dr.type;
     if (t === 'bgref' && dr.r2) { cadBgRefApply(num); return true; }
+    if (t === 'bgrot') {
+      if (dr.phase === 'angle') { cadFinishBgRotate(num * D2R); return true; }
+      if (dr.phase === 'refnew') { cadFinishBgRotate(num * D2R - cadAng(dr.r1, dr.r2)); return true; }
+    }
     if (t === 'rotate') {
       if (dr.phase === 'angle') { cadFinishRotate(num * D2R); return true; }
       if (dr.phase === 'refnew') { cadFinishRotate(num * D2R - cadAng(dr.r1, dr.r2)); return true; }
@@ -1073,6 +1103,10 @@
     else if (id === 'polygon') ed.draft = { type: 'polygon', ask: 'n', n: ed.polyN || 6 };
     else if (id === 'dim') ed.draft = { type: 'dim', pts: [] };
     else if (id === 'bgmove') ed.draft = { type: 'bgmove', phase: cadBgs().length > 1 ? 'pick' : 'base' };
+    else if (id === 'bgrot') {
+      if (!cadBgs().length) { ed.tool = 'select'; cadFlash('Kein Hintergrundbild geladen.'); }
+      else ed.draft = cadBgRotDraft();
+    }
     else if (id === 'bgref') ed.draft = { type: 'bgref', r1: null, r2: null };
     else if (id === 'zoom') ed.draft = { type: 'zoom', phase: 'opt' };
     else if (id === 'zoomwin') { ed.tool = 'zoom'; ed.lastTool = 'zoom'; ed.draft = { type: 'zoom', phase: 'w1' }; }
@@ -1193,6 +1227,12 @@
     const found = nSel ? '  (' + nSel + T(' gefunden') + ')' : '';
     if (ed.m2p) return P(ed.m2p.pts.length ? 'Mitte zwischen 2 Punkten: zweiten Punkt angeben:' : 'Mitte zwischen 2 Punkten: ersten Punkt angeben:');
     if (dr && dr.type === 'bgmove') return P(dr.phase === 'pick' ? 'BILD VERSCHIEBEN  Bild anklicken:' : dr.phase === 'base' ? 'BILD VERSCHIEBEN  Basispunkt angeben:' : 'Zweiten Punkt angeben:', [oEnd]);
+    if (dr && dr.type === 'bgrot') {
+      if (dr.phase === 'pick') return P('BILD DREHEN  Bild anklicken:', [oEnd]);
+      if (dr.phase === 'base') return P('BILD DREHEN  Basispunkt angeben oder', [O('m', 'Bildmitte', () => { const bg = cadBgCur(); if (bg) { dr.base = { x: bg.x, y: bg.y }; dr.phase = 'angle'; } }), oEnd]);
+      if (dr.phase === 'angle') return P('Drehwinkel angeben (° oder Punkt) oder', [O('r', 'Referenz', () => { dr.phase = 'ref1'; }), oEnd]);
+      return P(dr.phase === 'ref1' ? 'Referenzwinkel: ersten Punkt angeben:' : dr.phase === 'ref2' ? 'Referenzwinkel: zweiten Punkt angeben:' : 'Neuen Winkel angeben (° oder Punkt):', [oEnd]);
+    }
     if (dr && dr.type === 'bgref') return P(!dr.r1 ? 'REFERENZLÄNGE  ersten Punkt auf dem Bild angeben:' : !dr.r2 ? 'Referenzlänge: zweiten Punkt angeben:' : 'Wahre Länge in mm tippen (oder Punkt klicken):', [oEnd]);
     if (dr && dr.phase === 'select') return P('Objekte wählen (Klick / Fenster):' + found, [], nSel ? T('Enter = weiter') : '');
     switch (t) {
@@ -1750,7 +1790,7 @@
   }
   function cadToolLabel(t) { return ({ select: 'Auswählen', vertex: 'Punkt', delpt: 'Punkt löschen', line: 'Linie', rect: 'Rechteck', circle: 'Kreis', ellipse: 'Ellipse', polyline: 'Polylinie', spline: 'Spline', move: 'Verschieben', copy: 'Kopieren', mirror: 'Spiegeln', trim: 'Trimmen', erase: 'Löschen', measure: 'Messen', arc: 'Kreisbogen', splinetan: 'Spline tangential', offset: 'Versetzen',
     rotate: 'Drehen', scale: 'Skalieren', align: 'Ausrichten', array: 'Reihe', stretch: 'Strecken', fillet: 'Abrunden', chamfer: 'Fasen', extend: 'Dehnen', 'break': 'Bruch',
-    point: 'Punkt setzen', xline: 'Hilfslinie', polygon: 'Polygon', dim: 'Bemaßung', origin: 'Ursprung', zoom: 'Zoom', area: 'Fläche', layer: 'Layer ändern', matchprop: 'Eigenschaften angleichen', explode: 'Auflösen', reverse: 'Umkehren', bgmove: 'Bild verschieben', bgref: 'Referenzlänge' })[t] || t; }
+    point: 'Punkt setzen', xline: 'Hilfslinie', polygon: 'Polygon', dim: 'Bemaßung', origin: 'Ursprung', zoom: 'Zoom', area: 'Fläche', layer: 'Layer ändern', matchprop: 'Eigenschaften angleichen', explode: 'Auflösen', reverse: 'Umkehren', bgmove: 'Bild verschieben', bgrot: 'Bild drehen', bgref: 'Referenzlänge' })[t] || t; }
   function cadToolHint(t) {
     switch (t) {
       case 'select': return T('Klick wählt eine Kontur (Umschalt = mehrere). Ziehen einer gewählten Kontur verschiebt sie. Aufziehfenster: links→rechts = nur vollständig umschlossene Konturen; rechts→links = auch berührte. Space/Enter beendet bzw. wiederholt den letzten Befehl.');
@@ -1771,6 +1811,7 @@
       case 'trim': return T('Auf den WEGZUSCHNEIDENDEN Teil einer Kontur klicken — er wird bis zur nächsten Kreuzung entfernt.');
       case 'erase': return T('Objekte anklicken oder mit Fenster wählen, Enter löscht. Ist bereits etwas gewählt, wird sofort gelöscht.');
       case 'rotate': return T('Objekte wählen, Basispunkt, dann Winkel tippen oder Punkt klicken. R = Referenz (Winkel über zwei Punkte, dann neuer Winkel), K = Kopie behalten.');
+      case 'bgrot': return T('Basispunkt klicken (M = Bildmitte), dann Winkel tippen oder Punkt klicken. R = Referenz: zwei Punkte auf einer Linie im Bild klicken, dann deren neuen Winkel tippen (0 = waagrecht, 90 = senkrecht).');
       case 'scale': return T('Objekte wählen, Basispunkt, dann Faktor tippen. R = Referenz (Referenzlänge über zwei Punkte oder Zahl, dann neue Länge), K = Kopie behalten.');
       case 'align': return T('Objekte wählen, dann 1. Quell-/Zielpunkt und 2. Quell-/Zielpunkt (verschiebt + dreht). Enter nach dem 1. Paar = nur verschieben. Zuletzt Abfrage, ob skaliert wird.');
       case 'array': return T('Objekte wählen, dann Rechteckig (Reihen, Spalten, Abstände) oder Polar (Mittelpunkt, Anzahl, Füllwinkel, mitdrehen).');
@@ -1810,8 +1851,9 @@
     const ed = state.cad.edit;
     cadBgs().forEach((bg, i) => {
       if (!bg.img || !bg.visible) return;
-      bg.moveMode = (state.cad.edit.tool === 'bgmove' || state.cad.edit.tool === 'bgref') && i === state.cad.bgSel;
-      App.dxfDrawBg(ctx, V, bg);
+      bg.moveMode = (state.cad.edit.tool === 'bgmove' || state.cad.edit.tool === 'bgref' || state.cad.edit.tool === 'bgrot') && i === state.cad.bgSel;
+      const dr = ed.draft, turn = dr && dr.type === 'bgrot' && (dr.phase === 'angle' || dr.phase === 'refnew') && ed.hover && i === state.cad.bgSel;
+      App.dxfDrawBg(ctx, V, turn ? Object.assign({}, bg, cadBgRotated(bg, dr.base, cadBgRotAngle(dr, ed.hover))) : bg);   // Bild dreht beim Zielen mit
     });
     if (ed.showGrid) cadDrawGrid(ctx, w, h, V);
     // Konturen je Layer.
@@ -1925,6 +1967,14 @@
         const bg = cadBgCur(), dx = hv.x - dr.base.x, dy = hv.y - dr.base.y;
         if (bg) { const c = App.bgCorners(bg); ctx.beginPath(); c.forEach((p, i) => i ? ctx.lineTo(V.X(p.x + dx), V.Y(p.y + dy)) : ctx.moveTo(V.X(p.x + dx), V.Y(p.y + dy))); ctx.closePath(); ctx.stroke(); }
         ctx.beginPath(); ctx.moveTo(V.X(dr.base.x), V.Y(dr.base.y)); ctx.lineTo(V.X(hv.x), V.Y(hv.y)); ctx.stroke();
+      }
+      else if (dr.type === 'bgrot' && dr.base) {
+        const from = dr.phase === 'ref2' ? dr.r1 : dr.phase === 'ref1' ? null : dr.base;
+        ctx.strokeRect(V.X(dr.base.x) - 3, V.Y(dr.base.y) - 3, 6, 6);
+        if (from) {
+          ctx.beginPath(); ctx.moveTo(V.X(from.x), V.Y(from.y)); ctx.lineTo(V.X(hv.x), V.Y(hv.y)); ctx.stroke();
+          ctx.fillStyle = '#57d38c'; ctx.font = '11px Consolas, monospace'; ctx.fillText(((cadAng(from, hv) / D2R + 360) % 360).toFixed(1) + '°', V.X(hv.x) + 10, V.Y(hv.y) + 14);
+        }
       }
       else if (dr.type === 'bgref' && dr.r1) {
         ctx.beginPath(); ctx.moveTo(V.X(dr.r1.x), V.Y(dr.r1.y)); ctx.lineTo(V.X((dr.r2 || hv).x), V.Y((dr.r2 || hv).y)); ctx.stroke();
@@ -2466,7 +2516,7 @@
       html += '<tr><td colspan="2" style="padding-top:5px;color:var(--muted)">' + (cap ? T(cap) : T('Allgemein')) + '</td></tr>';
       items.forEach(([id, label]) => { const al = CAD_ALIASES_REV[id] || CAD_ACTION_REV[id]; if (al) html += row(al, label); });
     });
-    html += row('m2p', 'Mitte 2 Punkte') + row('abs / rel', 'Koordinatenmodus') +
+    html += row('m2p', 'Mitte 2 Punkte') + row('bdr', 'Bild drehen') + row('abs / rel', 'Koordinatenmodus') +
       '<tr><td colspan="2" style="padding-top:6px;color:var(--muted)">' + T('Tasten') + '</td></tr>' +
       row('S / Z', 'Schließen / Zurück (Option)') +
       row('Space/Enter', 'Weiter · Beenden · letzten wiederholen') + row('Esc', 'Abbruch') +

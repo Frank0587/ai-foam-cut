@@ -115,6 +115,8 @@
     formDrTipMode: 'ellipse',  // Spitzenform: 'ellipse' | 'sichel' | 'custom'
     formDrTipPLE: 2, formDrTipPTE: 2, formDrTipRef: 50, formDrTipThk: 100,
     formAufmass: 0,            // Aufmaß (mm, nach außen; negativ = Abzug)
+    formStepMode: 'lean',      // STEP-Export Urmodell: 'lean' schlanke Freiformfläche (wenige Kontrollpunkte) | 'spline' B-Spline-Querschnitte | 'points' Bézier durch die Rippenpunkte
+    formStepTol: 0.02,         // Toleranz der schlanken Freiformfläche zu den Formenbau-Querschnitten (mm)
     formTeThk: 0,              // globale Endleistendicke (mm, 0 = Profil unverändert); gilt für Tragfläche, Randbogen und Winglet
     formTeEdge: 'out',         // Negativform / geteiltes Urmodell: Endleiste 'out' steht mit halber Dicke über die Trennfläche (Sehnenmitte) | 'blend' läuft in die Trennfläche aus (Keil) | 'flush' bündig je Hälfte auf dem eigenen Endleistenpunkt (wie vor 2026-09-06)
     formMirror: false,         // Urmodell: beide Hälften (gespiegelt an der Wurzel)
@@ -190,7 +192,7 @@
     formPinA: 4, formPinB: 3,  // Rechteck: a in Sehnenrichtung, b in Dickenrichtung (mm)
     formPinDepth: 10,          // Tiefe in der Tragfläche (mm)
     formPinDepthTip: 10,       // Tiefe im Randbogen / Winglet (mm)
-    formPinPts: null,          // [[x, y], …] Lochmitten bezogen auf die Profilnase der letzten Rippe (mm)
+    formPinPts: null,          // [[x, y, d, a, b], …] Lochmitten bezogen auf die Profilnase der letzten Rippe (mm); d/a/b = eigene Größe je Loch (fehlt/0 -> formPinD/A/B)
     formPinGap: 0,             // Vorschau: Tragfläche und Randbogen / Winglet auseinanderziehen (mm, 0 = zusammen)
     formStk: false,            // Steckungs-Ausnehmungen in der Wurzelverlängerung (Tragflächensteckung)
     formStkN: 1,               // (alt) Anzahl — nur noch für Altstände ohne Liste
@@ -473,6 +475,21 @@
     const n = (state.segments || []).length;
     if (n !== pi.st.length - 1) return Object.assign({}, pi, { err: T('Segmentzahl geändert (') + n + ' ' + T('statt') + ' ' + (pi.st.length - 1) + T(') — glatter Grundriss wird nicht verwendet.') });
     return pi;
+  }
+  /* Wirksame Abschlussart. Der glatte Grundriss (.pc2) bildet die Spitze selbst -> kein parametrischer Randbogen.
+   * Läuft er spitz zu (Endtiefe unter 15 % der Wurzeltiefe, z. B. Ellipse), wird auch sonst nichts angehängt:
+   * hängender Randbogen und Winglet säßen an einer Rippe von wenigen Millimetern Tiefe (schmaler Zipfel unter
+   * der Spitze). Die Einstellung formTipMode bleibt gespeichert und wirkt wieder, sobald der Grundriss es zulässt. */
+  function planPointed() {
+    const st = stationsAbs(); if (st.length < 2) return false;
+    const c0 = ribExtent(st[0].pts).c, c1 = ribExtent(st[st.length - 1].pts).c;
+    return c0 > 0 && c1 < 0.15 * c0;
+  }
+  function tipModeEff(planOn) {
+    const m = C('formTipMode'); if (m === 'flat') return m;
+    if (planOn === undefined) { if (C('formPlan') === 'trap') return m; const p = planCheck(); planOn = !!(p && !p.err); }
+    if (!planOn) return m;
+    return m === 'round' || planPointed() ? 'flat' : m;
   }
   function ribNC(pts) {   // Nase und Sehnenlänge (Nase -> Endleistenmitte)
     const M = pts.length, N = pts[leIndex(M)], a = pts[0], b = pts[M - 1];
@@ -1324,7 +1341,8 @@
     // pin.items (Steckung an einer Fuge): je Loch eigene Werte { x, y, shape, d, a, b, len = Tiefe }
     const n = pin.items ? pin.items.length : pin.n;
     for (let k = 0; k < n; k++) {
-      const it = pin.items ? pin.items[k] : null, P = it ? [it.x, it.y] : pin.pts[k] || [0, 0], h = it || pin;
+      const it = pin.items ? pin.items[k] : null, P = it ? [it.x, it.y] : pin.pts[k] || [0, 0];
+      const h = it || { shape: pin.shape, d: +P[2] > 0 ? +P[2] : pin.d, a: +P[3] > 0 ? +P[3] : pin.a, b: +P[4] > 0 ? +P[4] : pin.b };   // eigene Größe je Loch, sonst die gemeinsame
       const cx = x0 + (+P[0] || 0), cy = y0 + (+P[1] || 0), pts = [], ky = pin.ky || 1;
       if (h.shape === 'rect') { const a = h.a / 2, b = h.b / 2 * ky; pts.push({ x: cx - a, y: cy - b }, { x: cx + a, y: cy - b }, { x: cx + a, y: cy + b }, { x: cx - a, y: cy + b }); }
       else { const r = h.d / 2, N = Math.max(16, Math.round(Math.PI * 2 * r / 1.0)); for (let q = 0; q < N; q++) { const th = 2 * Math.PI * q / N; pts.push({ x: cx + r * Math.cos(th), y: cy + r * ky * Math.sin(th) }); } }
@@ -1492,7 +1510,7 @@
       loft(tip, tipR); capP(tip, tipR[0], false, pin && pin.depthTip); cap(tip, tipR[tipR.length - 1], true);
       if (opt.mirror) { const mr = tipR.slice().reverse().map(flip); loft(tip, mr); cap(tip, mr[0], false); capP(tip, mr[mr.length - 1], true, pin && pin.depthTip); }
     }
-    return { wing, tip, pins };
+    return { wing, tip, pins, tipRings: tipR, wingRings: base };
   }
   /* Randbogen bzw. Winglet als eigenes Formteil: Ringliste ab der letzten Rippe.
    * Runder Randbogen: ebene Ringe (z = Spannweite) wie bei der Tragfläche; die Nasen-/Endleistenlinie
@@ -3146,7 +3164,7 @@
     return {
       mode: C('formSmooth'), ctrl: Math.max(4, Math.round(C('formCtrl'))), lambda: Math.max(0, +C('formLambda')), tol: Math.max(0, +C('formTol') || 0), nose: C('formNoseFix') === true,
       pts: Math.max(40, Math.round(C('formPts'))), ringMm: Math.max(0.5, +C('formRingMm')), loft: C('formLoft') === 'spline' ? 'spline' : 'linear', plan: C('formPlan') === 'trap' ? 'trap' : 'smooth', loftAng: Math.max(0.1, +C('formLoftAng') || 2), aufmass: +C('formAufmass') || 0, teThk: Math.max(0, +C('formTeThk') || 0), teEdge: ['blend', 'flush'].includes(C('formTeEdge')) ? C('formTeEdge') : 'out',
-      tipMode: planOn && C('formTipMode') === 'round' ? 'flat' : C('formTipMode'), tipLen: Math.max(0, +C('formTipLen')), tipPLE: +C('formTipPLE') || 2, tipPTE: +C('formTipPTE') || 2,
+      tipMode: tipModeEff(planOn), tipLen: Math.max(0, +C('formTipLen')), tipPLE: +C('formTipPLE') || 2, tipPTE: +C('formTipPTE') || 2,
       tipDih: Math.min(60, Math.max(-45, +C('formTipDih') || 0)), tipRef: +C('formTipRef') || 0, tipRise: +C('formTipRise') || 0, tipTwist: +C('formTipTwist') || 0, tipThk: +C('formTipThk') || 100,
       wl: { step: Math.max(0, +C('formWlStep') || 0), stepAt: Math.max(0, +C('formWlStepAt') || 0), flatWing: C('formWlFlatWing') !== false, teWing: C('formWlTeWing') !== false, teSweep: Math.min(60, Math.max(-30, +C('formWlTeSweep') || 0)), teSweepH: Math.min(60, Math.max(-30, +C('formWlTeSweepH') || 0)), flatLen: Math.max(0, +C('formWlFlatLen') || 0), flatSweep: Math.min(70, Math.max(-30, +C('formWlFlatSweep') || 0)), len: +C('formWlLen') || 0, R: Math.max(0, +C('formWlR')), cant: Math.min(85, Math.max(-30, +C('formWlCant') || 0)),
         cRoot: Math.max(5, +C('formWlCRoot') || 0), cTip: Math.max(2, +C('formWlCTip') || 0), sweep: Math.min(70, Math.max(-30, +C('formWlSweep') || 0)),
@@ -3219,12 +3237,12 @@
     const n = segJoints().length + 1, a = Array.isArray(C('formGrpCuts')) ? C('formGrpCuts') : [];
     return [...new Set(a.map(v => Math.round(+v)).filter(k => k >= 1 && k < n))].sort((p, q) => p - q);
   }
-  function grpTipSep() { return C('formGrpTip') === 'sep' && C('formTipMode') !== 'flat'; }
+  function grpTipSep() { return C('formGrpTip') === 'sep' && tipModeEff() !== 'flat'; }
   /* Bauteile: [{ i, s0, s1 (Segmente 1-basiert), jA, jB (Fugen oder null), first, last, tip }] und bei
    * „eigenes Bauteil“ zusätzlich { i, tipOnly: true }. */
   function grpList() {
     const J = segJoints(), n = J.length + 1, cuts = grpCuts(), b = [0].concat(cuts, [n]), out = [];
-    const tipSep = grpTipSep(), tipOn = C('formTipMode') !== 'flat';
+    const tipSep = grpTipSep(), tipOn = tipModeEff() !== 'flat';
     for (let g = 0; g + 1 < b.length; g++) out.push({ i: g, s0: b[g] + 1, s1: b[g + 1], jA: g > 0 ? b[g] : null, jB: g + 2 < b.length ? b[g + 1] : null,
       first: g === 0, last: g + 2 === b.length, tip: g + 2 === b.length && tipOn && !tipSep });
     if (tipSep) out.push({ i: out.length, tipOnly: true });
@@ -3232,7 +3250,7 @@
   }
   function grpLabel(q) {
     if (!q) return '';
-    const wl = C('formTipMode') === 'winglet' || C('formTipMode') === 'wldraw';
+    const tm = tipModeEff(), wl = tm === 'winglet' || tm === 'wldraw';
     if (q.tipOnly) return T(wl ? 'Winglet' : 'Randbogen');
     return T('Bauteil') + ' ' + (q.i + 1) + ': ' + (q.s0 === q.s1 ? T('Segment') + ' ' + q.s0 : T('Segment') + ' ' + q.s0 + '–' + q.s1) + (q.tip ? ' + ' + T(wl ? 'Winglet' : 'Randbogen') : '');
   }
@@ -3304,10 +3322,18 @@
   const stkActive = { formStk: 0, formStkT: 0 };   // aufgeklappte Ausnehmung je Liste (Seitenleiste)
   // Lochmitten-Liste auf die Anzahl bringen (neue Löcher: hintereinander auf der Sehne, y = 0)
   function pinPts() {
-    const n = pinCount(), a = Array.isArray(C('formPinPts')) ? C('formPinPts').map(p => [+p[0] || 0, +p[1] || 0]) : [];
+    const n = pinCount(), a = Array.isArray(C('formPinPts')) ? C('formPinPts').map(p => { const q = [+p[0] || 0, +p[1] || 0], own = [2, 3, 4].map(j => +p[j] > 0 ? Math.max(0.5, +p[j]) : 0); return own.some(v => v) ? q.concat(own) : q; }) : [];
     while (a.length < n) a.push([15 + 15 * a.length, 0]);
     if (a.length !== (C('formPinPts') || []).length) S('formPinPts', a.slice());
     return a.slice(0, n);
+  }
+  // Größe eines Lochs (j = 2: d, 3: a, 4: b): eigener Wert, sonst der gemeinsame.
+  const PIN_KEY = { 2: 'formPinD', 3: 'formPinA', 4: 'formPinB' };
+  function pinSize(k, j) { const p = pinPts()[k]; return p && p[j] > 0 ? p[j] : C(PIN_KEY[j]); }
+  // Gemeinsamer Wert für alle Löcher: eigene Werte dieser Größe entfallen (auch bei gerade ausgeblendeten Löchern).
+  function pinSizeAll(j, v) {
+    S(PIN_KEY[j], v);
+    if (Array.isArray(C('formPinPts'))) S('formPinPts', C('formPinPts').map(p => { const q = p.slice(); if (q[j]) q[j] = 0; return q; }));
   }
   /* Formhöhe passend zum Negativdesign: Ober-/Unterkante beider Formhälften = Ober-/Unterkante des
    * Negativblocks (Formblockhöhe, „Tragfläche im Formblock heben/senken") eines Segments einer Tragfläche,
@@ -3460,6 +3486,25 @@
     const wl = o.tipMode === 'winglet' || o.tipMode === 'wldraw';
     saveOut(P.tip, o, false, projBase() + (wl ? '_urmodell_winglet.stl' : '_urmodell_randbogen.stl'), 'tip');
   }
+  /* Quelle für den 3D-Druck-Export (formdruck.js): Randbogen / Winglet und Tragfläche als Positiv — unabhängig von
+   * Ziel, Bauteil und Spiegelung der Vorschau — mit den Ringen (daraus kommt die Endleistenlinie). Bei
+   * eingeschalteter Segmentierung ist die Tragfläche in ihre Druckstücke geteilt. */
+  function printSource() {
+    const m = buildWith(Object.assign({}, opts(), { target: 'ur', part: 'all', grp: null, mirror: false }));
+    if (!m || m.err || !m.Wfull) return null;
+    const P = buildUrParts(m.Wfull, m.opt), so = segOpts(), R = P.wingRings; let pieces = [];
+    if (P.wing) {
+      const b = meshBounds(P.wing), zs = so.on ? segPlanes(so, [b.mn[2], b.mx[2]], { stations: m.Wfull.stations, mirror: false, part: 'wing' }) : [];
+      let rest = P.wing; zs.forEach((z, i) => { const r = splitMeshZ(rest, z, segPinAt(so, i, 'wing')); pieces.push({ v: r.lo.v, zA: i ? zs[i - 1] : null, zB: z }); rest = r.hi; });
+      pieces.push({ v: rest.v, zA: zs.length ? zs[zs.length - 1] : null, zB: null });
+    }
+    return { base: projBase(), tip: P.tip ? { v: P.tip.v, rings: P.tipRings, wl: m.opt.tipMode === 'winglet' || m.opt.tipMode === 'wldraw' } : null, wing: pieces.length ? { rings: R, pieces } : null };
+  }
+  function exportPrint() {
+    if (demoBlocked()) return;
+    let src = null; try { src = printSource(); } catch (e) { console.error('Formenbau 3D-Druck:', e); alert(T('Export fehlgeschlagen: ') + (e && e.message ? e.message : e)); return; }
+    FormDruck.open(src);
+  }
   function exportTop() { if (!model || !model.top) build(); if (!model || !model.top) return; const sp = model.opt.target === 'split'; saveOut(model.top, model.opt, !sp && model.opt.cavUp, projBase() + partSuffix(model.opt) + (sp ? '_urmodell_oben.stl' : '_form_oben.stl'), 'top'); }
   function exportBot() { if (!model || !model.bot) build(); if (!model || !model.bot) return; const sp = model.opt.target === 'split'; saveOut(model.bot, model.opt, sp && model.opt.cavUp, projBase() + partSuffix(model.opt) + (sp ? '_urmodell_unten.stl' : '_form_unten.stl'), 'bot'); }
 
@@ -3501,17 +3546,35 @@
     return R;
   }
   // STEP-Text des aktuellen Positivs (Urmodell) erzeugen. Wirft bei uneinheitlicher Ringpunktzahl.
-  /* Standard: Querschnitte als B-Spline-Kurven (gemeinsames Kontrollnetz, ≤ 0,001 mm an den
-   * abgetasteten Kurvenpunkten, deutlich kleinere Datei). Die Ringe werden dafür dichter direkt
-   * von den Profilkurven abgetastet. Rückfall auf die bisherige Bézier-durch-die-Punkte-Fläche,
-   * wenn das Netz die Kurven nicht trifft (z. B. ungewöhnliche Ringe) oder formStepMode 'points'. */
+  /* Standard (formStepMode 'lean'): schlanke Freiformfläche — Ober- und Unterseite je EINE B-Spline-
+   * Fläche mit wenigen Kontrollpunkten (Toleranz formStepTol zu den dicht abgetasteten Querschnitten),
+   * eckige Endleiste als eigene Fläche; für CAD-Kerne, die große Netze ablehnen (z. B. SolidCraft).
+   * 'spline': Querschnitte als B-Spline-Kurven (gemeinsames Kontrollnetz, ≤ 0,001 mm an den
+   * abgetasteten Kurvenpunkten, in Spannweite durch jeden Ring -> großes Netz). Rückfallkette
+   * schlank -> Kurven -> Bézier durch die Rippenpunkte, wenn ein Weg seine Toleranz verfehlt.
+   * info: mode, dev, devMid, K, Mv, ctrl, rev (Umkehrungen im Kontrollnetz, sollte 0 sein),
+   * leanDev (Abweichung des verworfenen schlanken Versuchs). */
   function formStepText(o, info) {
     o = o || (model && model.opt); if (!o) return null;
     const name = projBase() + partSuffix(o);
-    if (C('formStepMode') !== 'points' && App.stepExport.ringsToStepSpline) {
+    const mode = C('formStepMode') === 'points' || C('formStepMode') === 'spline' ? C('formStepMode') : 'lean';
+    const inf = info || {};
+    let dense = null;
+    const denseStack = () => dense || (dense = urmodellRingStack(Object.assign({}, o, { pts: Math.max(o.pts, 2000) })));
+    if (mode === 'lean' && App.stepExport.ringsToStepLean) {
       try {
-        const rs = urmodellRingStack(Object.assign({}, o, { pts: Math.max(o.pts, 2000) }));
-        const inf = info || {};
+        const rs = denseStack(), tol = Math.min(1, Math.max(0.002, +C('formStepTol') || 0.02));
+        if (rs && rs.length >= 2) {
+          const li = {};
+          const txt = App.stepExport.ringsToStepLean(rs, { name, info: li, tol });
+          if (li.dev <= 1.5 * tol && li.devMid <= 1.5 * tol) { Object.assign(inf, li, { mode: 'lean', tol }); return txt; }
+          inf.leanDev = li.dev;
+        }
+      } catch (e) { console.warn('STEP (schlank) -> Rückfall auf Kurven:', e); }
+    }
+    if (mode !== 'points' && App.stepExport.ringsToStepSpline) {
+      try {
+        const rs = denseStack();
         if (rs && rs.length >= 2) {
           const txt = App.stepExport.ringsToStepSpline(rs, { name, info: inf, tol: 0.001 });
           if (inf.dev <= 0.01 && inf.devMid <= 0.05 && inf.ctrlOut <= 1) { inf.mode = 'spline'; return txt; }
@@ -3520,7 +3583,7 @@
     }
     const rings = urmodellRingStack(o);
     if (!rings || rings.length < 2) throw new Error(T('Kein Volumenkörper ableitbar (leeres oder entartetes Modell).'));
-    if (info) info.mode = 'points';
+    inf.mode = 'points';
     return App.stepExport.ringsToStep(rings, { name });
   }
   async function exportUrStep() {
@@ -3529,13 +3592,33 @@
     if (!model) build(); if (!model) return;
     const o = model.opt;
     // Erzeugung blockiert die UI -> Lade-Overlay davor einblenden (ein Frame zeichnen lassen).
-    const run = () => formStepText(o);
+    const info = {};
+    const run = () => formStepText(o, info);
     let txt;
     try {
       txt = App.withBusy ? await App.withBusy(T('STEP-Volumenkörper wird erzeugt …'), run) : run();
     } catch (e) { alert(T('STEP-Export fehlgeschlagen: ') + (e && e.message ? T(e.message) : e)); return; }
     if (!txt) return;
-    App.download(projBase() + partSuffix(o) + '_urmodell.step', txt, 'application/step', 'svStl');
+    // Vorschau (steppreview.js) zeigt den Kurzbericht; Rückgabe null = dort abgebrochen
+    const msg = stepInfoText(info, txt.length);
+    const res = await App.download(projBase() + partSuffix(o) + '_urmodell.step', txt, 'application/step', 'svStl', { note: msg });
+    if (res !== null && App.toast) App.toast(msg);
+  }
+  // Kurzbericht nach dem STEP-Export (Verfahren, Kontrollpunkte, Abweichung, Größe, Rückfall)
+  function stepInfoText(info, bytes) {
+    const mb = (bytes / 1048576).toFixed(bytes < 10485760 ? 2 : 1) + ' MB';
+    const mm = v => (v < 0.01 ? v.toFixed(4) : v.toFixed(3)) + ' mm';
+    let s;
+    if (info.mode === 'lean') {
+      s = T('STEP schlanke Freiformfläche:') + ' ' + info.K + ' × ' + info.Mv + ' ' + T('Kontrollpunkte') + ', ' + T('max. Abweichung') + ' ' + mm(info.dev) + ', ' + mb;
+      if (info.rev > 0) s += ' · ' + T('Hinweis: Das Kontrollnetz läuft an') + ' ' + info.rev + ' ' + T('Stellen zurück – strenge CAD-Kerne (z. B. SolidCraft) könnten die Datei ablehnen.');
+    } else {
+      s = T(info.mode === 'spline' ? 'STEP mit B-Spline-Querschnitten:' : 'STEP Bézier durch die Rippenpunkte:') + ' ' + mb;
+      if (info.leanDev != null) s = T('Schlanke Freiformfläche verfehlt die Toleranz') + ' (' + mm(info.leanDev) + ') – ' + s;
+    }
+    if (info.mode === 'lean' && info.holesReq > 0 && info.holes < info.holesReq)
+      s += ' · ' + T('Passbohrungen im STEP:') + ' ' + info.holes + '/' + info.holesReq + ' ' + T('(die übrigen nur im STL – z. B. über einer Flächengrenze oder in einer sehr steilen Fläche)');
+    return s;
   }
 
   // Formhälfte (Negativform / geteiltes Urmodell) als Ringstapel -> STEP.
@@ -3557,7 +3640,7 @@
     }
     return out;
   }
-  function moldStepText(half) {
+  function moldStepText(half, info) {
     const o = model && model.opt, Wp = model && model.Wp;
     if (!o || !Wp) throw new Error(T('Keine Formdaten – bitte zuerst die Form aufbauen.'));
     const rings0 = (o.target === 'split' ? splitRings : moldRings)(Wp, o, half).rings;
@@ -3571,7 +3654,24 @@
     const sp = o.target === 'split', suf = (sp ? '_urmodell' : '_form') + (half === 'top' ? '_oben' : '_unten');
     const opt = { name: projBase() + partSuffix(o) + suf };
     if (holes && holes.list.length) opt.holes = holes;
-    return { txt: App.stepExport.ringsToStep(rings, opt), name: projBase() + partSuffix(o) + suf + '.step', bent: !!Wp.frameAt };
+    const inf = info || {};
+    inf.holesReq = opt.holes ? opt.holes.list.length : 0;
+    /* Schlanke Freiformfläche: je Abschnitt zwischen zwei Formkanten (Kavität, Flansch, Wände, Rückseite,
+     * Endleistenstufe) EINE glatte B-Spline-Fläche; Ecken werden aus den Ringen erkannt (corners 'auto').
+     * Gebogene Winglet-Formen (Ringe mit eigener z-Koordinate) bleiben beim bisherigen Weg. */
+    if (C('formStepMode') !== 'points' && C('formStepMode') !== 'spline' && App.stepExport.ringsToStepLean && !Wp.frameAt) {
+      try {
+        const tol = Math.min(1, Math.max(0.002, +C('formStepTol') || 0.02)), li = {};
+        const txt = App.stepExport.ringsToStepLean(rings, Object.assign({}, opt, { info: li, tol, corners: 'auto' }));
+        if (li.dev <= 1.5 * tol && li.devMid <= 1.5 * tol) {
+          Object.assign(inf, li, { mode: 'lean', tol });
+          return { txt, name: projBase() + partSuffix(o) + suf + '.step', bent: false, info: inf };
+        }
+        inf.leanDev = li.dev;
+      } catch (e) { console.warn('STEP-Form (schlank) -> Rückfall auf Ringpunkte:', e); }
+    }
+    inf.mode = 'points';
+    return { txt: App.stepExport.ringsToStep(rings, opt), name: projBase() + partSuffix(o) + suf + '.step', bent: !!Wp.frameAt, info: inf };
   }
   async function exportMoldStep(half) {
     if (demoBlocked()) return;
@@ -3584,7 +3684,10 @@
     if (!r) return;
     if (model.opt.holes && model.opt.holes.on && r.bent && App.toast)
       App.toast(T('Hinweis: Bei gebogenen Winglet-Formen sind die Passlöcher im STEP nicht enthalten – im STL vorhanden.'));
-    App.download(r.name, r.txt, 'application/step', 'svStl');
+    // Vorschau (steppreview.js) zeigt den Kurzbericht; Rückgabe null = dort abgebrochen
+    const msg = stepInfoText(r.info || {}, r.txt.length);
+    const res = await App.download(r.name, r.txt, 'application/step', 'svStl', { note: msg });
+    if (res !== null && App.toast) App.toast(msg);
   }
 
   // ---------- Segmentierung (Druckstücke) -----------------------------------
@@ -5206,7 +5309,7 @@
   function draw() {
     if (!ctx && !fit()) return;
     let v = C('formView');
-    if (v === 'wl' && (C('formTipMode') !== 'wldraw' || C('formTarget') !== 'ur')) { v = '3d'; S('formView', v); }
+    if (v === 'wl' && (tipModeEff() !== 'wldraw' || C('formTarget') !== 'ur')) { v = '3d'; S('formView', v); }
     showBtns = [];
     if (v !== 'cut' && segPinEdit != null) { segPinEdit = null; buildSidebar(); }   // Passstift-Bearbeitung gilt nur im 2D-Schnitt
     if (meas.on && (v === '3d') !== meas.shown) buildMeasPanel();                 // Messfeld nur in der 3D-Ansicht
@@ -6273,7 +6376,7 @@
       if (pl.err) { const hw = hint(g.body, pl.err); if (hw && hw.style) hw.style.color = 'var(--warn,#e6b450)'; }
       else hint(g.body, T('Grundriss-Quelle: ') + pl.name + ' (' + (pl.st.length - 1) + ' ' + T('Trapeze') + ')');
     }
-    const part = partMode(), tipIsWl = wlMode(C('formTipMode')), tipLblWl = C('formTipMode') === 'winglet' || C('formTipMode') === 'wldraw';
+    const part = partMode(), tipM = tipModeEff(), tipIsWl = wlMode(tipM), tipLblWl = tipM === 'winglet' || tipM === 'wldraw';
     // Bauteile aus Segmentgruppen (Fugen zwischen Segmenten, je Bauteil ein Urmodell / eine Form)
     const grpOn = !!grpOpt(), Jn = segJoints();
     if (Jn.length) {
@@ -6284,7 +6387,7 @@
         Jn.forEach(j => boolRow(g.body, T('Fuge nach Segment') + ' ' + j.k + ' (z = ' + j.z.toFixed(0) + ' mm)', () => grpCuts().includes(j.k), v => {
           const a = grpCuts().filter(k => k !== j.k); if (v) a.push(j.k); S('formGrpCuts', a.sort((p, q) => p - q)); rb();
         }));
-        if (C('formTipMode') !== 'flat')
+        if (tipM !== 'flat')
           selectRow(g.body, 'Randbogen / Winglet', [['join', 'gehört zum letzten Bauteil'], ['sep', 'eigenes Bauteil']], () => C('formGrpTip') === 'sep' ? 'sep' : 'join', v => { S('formGrpTip', v); rb(); },
             'Gehört zum letzten Bauteil: das äußerste Bauteil endet mit dem Randbogen bzw. Winglet (ein Teil, z. B. letztes Segment + Winglet). Eigenes Bauteil: Randbogen bzw. Winglet als eigenes Formteil (wie „nur Randbogen / Winglet“); die Steckung dazu ist die Anschluss-Steckung. Winglets in Negativform / geteiltem Urmodell nur als eigenes Bauteil (sonst hinterschnitten -> flach).');
         const L = grpList();
@@ -6296,9 +6399,9 @@
           if (C('formGrpAll'))
             numRow(g.body, 'Abstand der Bauteile (mm)', () => C('formGrpGap'), v => { S('formGrpGap', v); prepSources(); draw(); }, { step: 5, min: 0, norender: true,
               hint: 'Nur Darstellung: Abstand je Fuge in Spannweitenrichtung (0 = zusammengesetzt wie verbaut).' });
-          if (C('formTarget') !== 'ur' && grpTipSep() === false && (C('formTipMode') === 'winglet' || C('formTipMode') === 'wldraw'))
+          if (C('formTarget') !== 'ur' && grpTipSep() === false && (tipM === 'winglet' || tipM === 'wldraw'))
             hint(g.body, 'Hinweis: Das Winglet ist bei Negativform / geteiltem Urmodell im letzten Bauteil hinterschnitten und wird dort flach abgeschlossen — „eigenes Bauteil“ wählen.');
-          else if (C('formTarget') !== 'ur' && grpTipSep() === false && C('formTipMode') === 'droop')
+          else if (C('formTarget') !== 'ur' && grpTipSep() === false && tipM === 'droop')
             hint(g.body, 'Hinweis: Der nach unten gezogene Randbogen ist bei Negativform / geteiltem Urmodell im letzten Bauteil hinterschnitten und wird dort flach abgeschlossen — „eigenes Bauteil“ wählen.');
         } else hint(g.body, 'Mindestens eine Fuge wählen.');
       }
@@ -6345,6 +6448,12 @@
       const ba = document.createElement('button'); ba.textContent = T('Alle Bauteile als STL…'); ba.onclick = exportAllGroups; demoBtn(ba);
       ra.appendChild(ba); exportRows.push(ra);
     }
+    if (window.FormDruck) {   // Drucklage auf der Endleiste mit Opferkante (formdruck.js)
+      const rp = document.createElement('div'); rp.className = 'row full';
+      const bp = document.createElement('button'); bp.textContent = T('Export für 3D-Druck (Opferkante)…'); bp.onclick = exportPrint; demoBtn(bp);
+      bp.title = T('Winglet, Randbogen oder Tragfläche stehend auf der Endleiste, mit abtrennbarer Opferkante bis zum Druckbett. Druckt ohne Stützen auf den Profilflächen.');
+      rp.appendChild(bp); exportRows.push(rp);
+    }
     // STEP-Export (Variante C): echter, glatter B-Spline-Volumenkörper (ADVANCED_BREP), im CAD editierbar.
     {
       const sr = document.createElement('div'); sr.className = 'row full'; sr.style.display = 'grid'; sr.style.gap = '6px';
@@ -6354,28 +6463,39 @@
         const s1 = document.createElement('button'); s1.textContent = T(sp ? 'Urmodell oben als STEP…' : 'Form oben als STEP…'); s1.onclick = () => exportMoldStep('top'); demoBtn(s1);
         const s2 = document.createElement('button'); s2.textContent = T(sp ? 'Urmodell unten als STEP…' : 'Form unten als STEP…'); s2.onclick = () => exportMoldStep('bot'); demoBtn(s2);
         sr.appendChild(s1); sr.appendChild(s2);
+        const sm = document.createElement('div');
+        const moldMode = () => (C('formStepMode') === 'points' || C('formStepMode') === 'spline' ? 'points' : 'lean');
+        selectRow(sm, 'STEP-Flächen', [['lean', 'Schlanke Freiformfläche (für CAD, kleinste Datei)'], ['points', 'Bézier durch die Ringpunkte (bisher)']], moldMode, v => { S('formStepMode', v); buildSidebar(); },
+          'Schlanke Freiformfläche: jeder Abschnitt zwischen zwei Formkanten (Kavität, Flansch, Wände, Rückseite, Endleistenstufe) wird EINE glatte B-Spline-Fläche mit wenigen Kontrollpunkten — die Kavität so glatt wie das Urmodell, rund 0,3 MB statt über 50 MB, auch von SolidCraft lesbar. Wird die Toleranz verfehlt, nimmt der Export automatisch den bisherigen Weg. Bézier durch die Ringpunkte: jeder Ringpunkt wird Kontrollpunkt (große Datei, kleine Wellen in der Kavität möglich).');
+        if (moldMode() === 'lean') numRow(sm, 'Toleranz Freiformfläche (mm)', () => C('formStepTol'), v => { S('formStepTol', Math.min(1, Math.max(0.002, v))); }, { step: 0.005, min: 0.002, max: 1, norender: true });
+        Array.from(sm.children).forEach(ch => exportRows.push(ch));
       } else {
         const wl = tipLblWl;
         const lbl = part === 'tip' ? (wl ? 'Nur Winglet als STEP…' : 'Nur Randbogen als STEP…')
           : part === 'wing' ? 'Nur Tragfläche als STEP…' : 'Urmodell als STEP…';
         const bs = document.createElement('button'); bs.textContent = T(lbl); bs.onclick = exportUrStep; demoBtn(bs); sr.appendChild(bs);
         const sm = document.createElement('div');
-        selectRow(sm, 'STEP-Querschnitte', [['spline', 'B-Spline-Kurven (genau, kleine Datei)'], ['points', 'Bézier durch die Rippenpunkte (bisher)']], () => C('formStepMode') === 'points' ? 'points' : 'spline', v => { S('formStepMode', v); },
-          'B-Spline-Kurven: jeder Querschnitt wird als B-Spline mit gemeinsamem Knotenvektor geschrieben — die Profilkurven der Rippen werden exakt übernommen (gemessen ≤ 0,001 mm), die Datei ist rund 7× kleiner. Trifft das Kurvennetz die Ringe nicht (ungewöhnliche Geometrie), wird automatisch der bisherige Weg genommen. Bézier durch die Rippenpunkte: bisheriges Verfahren (Fläche durch die abgetasteten Punkte).');
+        const stepMode = () => (C('formStepMode') === 'points' || C('formStepMode') === 'spline' ? C('formStepMode') : 'lean');
+        selectRow(sm, 'STEP-Flächen', [['lean', 'Schlanke Freiformfläche (für CAD, kleinste Datei)'], ['spline', 'B-Spline-Querschnitte (exakt, großes Netz)'], ['points', 'Bézier durch die Rippenpunkte (bisher)']], stepMode, v => { S('formStepMode', v); buildSidebar(); },
+          'Schlanke Freiformfläche: Ober- und Unterseite je EINE glatte B-Spline-Fläche mit wenigen Kontrollpunkten (beim VJX 42 × 107 statt 2000 × 578), eckige Endleiste als eigene Fläche — rund 0,4 MB statt über 100 MB, lässt sich in jedem CAD weiterbearbeiten und wird auch von SolidCraft gelesen. Abweichung zu den Formenbau-Querschnitten höchstens die Toleranz. B-Spline-Querschnitte: jeder Querschnitt exakt (≤ 0,001 mm), in Spannweite durch jeden Ring — sehr große Netze, manche Kerne lehnen sie ab. Verfehlt ein Weg seine Toleranz, wird automatisch der nächste genommen (schlank → Querschnitte → Bézier durch die Rippenpunkte).');
+        if (stepMode() === 'lean') numRow(sm, 'Toleranz Freiformfläche (mm)', () => C('formStepTol'), v => { S('formStepTol', Math.min(1, Math.max(0.002, v))); }, { step: 0.005, min: 0.002, max: 1, norender: true });
         Array.from(sm.children).forEach(ch => exportRows.push(ch));
       }
       exportRows.push(sr);
       const hr = document.createElement('div'); hr.className = 'row full';
       hint(hr, (C('formTarget') === 'neg' || C('formTarget') === 'split')
-        ? 'STEP: die Formhälften als echte, glatte B-Spline-Volumenkörper (ADVANCED_BREP) zum Weiterbearbeiten in CAD (Fusion, SolidWorks, FreeCAD …), inkl. Passbohrungen als echte Zylinderbohrungen (außer bei gebogenen Winglet-Formen). Höhere „Punkte je Rippe" = glatter, aber größere Datei.'
-        : (C('formStepMode') === 'points' ? 'Als echter B-Spline-Volumenkörper (ADVANCED_BREP) zum Weiterbearbeiten in CAD (Fusion, SolidWorks, FreeCAD …), glatt in Spannweite. Höhere „Punkte je Rippe" = glatter, aber größere Datei.'
+        ? (C('formStepMode') !== 'points' && C('formStepMode') !== 'spline'
+          ? 'STEP: die Formhälften als echte B-Spline-Volumenkörper (ADVANCED_BREP) zum Weiterbearbeiten in CAD (Fusion, SolidWorks, FreeCAD, SolidCraft …). Je Abschnitt zwischen zwei Formkanten eine glatte Freiformfläche, ebene Flächen als echte Ebenen; Passbohrungen als echte senkrechte Zylinderbohrungen wie im STL, auch in schrägen Flanschflächen. Gebogene Winglet-Formen werden auf dem bisherigen Weg geschrieben (ohne Passbohrungen).'
+          : 'STEP: die Formhälften als echte, glatte B-Spline-Volumenkörper (ADVANCED_BREP) zum Weiterbearbeiten in CAD (Fusion, SolidWorks, FreeCAD …), inkl. Passbohrungen als echte Zylinderbohrungen (außer bei gebogenen Winglet-Formen). Höhere „Punkte je Rippe" = glatter, aber größere Datei.')
+        : (C('formStepMode') === 'lean' ? 'Als echter B-Spline-Volumenkörper (ADVANCED_BREP) zum Weiterbearbeiten in CAD (Fusion, SolidWorks, FreeCAD, SolidCraft …): je Seite eine Freiformfläche aus den Profilkurven, in Spannweite glatt; nur an Knickstellen (z. B. Übergang zum hängenden Randbogen) beginnt eine neue Fläche. Kleinere Toleranz = mehr Kontrollpunkte. Die „Punkte je Rippe" beeinflussen das STEP nicht (nur das STL).'
+          : C('formStepMode') === 'points' ? 'Als echter B-Spline-Volumenkörper (ADVANCED_BREP) zum Weiterbearbeiten in CAD (Fusion, SolidWorks, FreeCAD …), glatt in Spannweite. Höhere „Punkte je Rippe" = glatter, aber größere Datei.'
           : 'Als echter B-Spline-Volumenkörper (ADVANCED_BREP) zum Weiterbearbeiten in CAD (Fusion, SolidWorks, FreeCAD …): Querschnitte = die Profilkurven selbst, glatt in Spannweite. Die „Punkte je Rippe" beeinflussen das STEP nicht (nur das STL).'));
       exportRows.push(hr);
     }
     // Winglets gibt es nur beim Ziel Urmodell (sonst eben); der runde Randbogen bei allen Zielen.
     const tipWl = tipIsWl;
     let pinGrp = null;
-    if (C('formTipMode') !== 'flat' && (C('formTarget') === 'ur' || !tipWl || part === 'tip')) {
+    if (tipM !== 'flat' && (C('formTarget') === 'ur' || !tipWl || part === 'tip')) {
       const wl = tipLblWl;
       const row2 = document.createElement('div'); row2.className = 'row full'; row2.style.display = 'grid'; row2.style.gap = '6px'; row2.style.gridTemplateColumns = '1fr 1fr';
       const c1 = document.createElement('button'); c1.textContent = T('Nur Tragfläche als STL…'); c1.onclick = exportWingOnly; demoBtn(c1);
@@ -6391,10 +6511,11 @@
         if (C('formPin')) {
           numRow(gp.body, 'Anzahl', () => pinCount(), v => { S('formPinN', v); rb(); }, { int: true, min: 1, max: 20, norender: true });
           selectRow(gp.body, 'Querschnitt', [['circle', 'Kreis'], ['rect', 'Rechteck (a × b)']], () => C('formPinShape') === 'rect' ? 'rect' : 'circle', v => { S('formPinShape', v); rb(); });
+          const allHint = 'Setzt die Größe für alle Löcher auf einmal. Weiter unten lässt sie sich je Loch einzeln ändern; eine Eingabe hier überschreibt die einzelnen Werte.';
           if (C('formPinShape') === 'rect') {
-            numRow(gp.body, 'a: Breite in Sehnenrichtung (mm)', () => C('formPinA'), v => { S('formPinA', v); rr(); }, { step: 0.5, min: 0.5, norender: true });
-            numRow(gp.body, 'b: Höhe in Dickenrichtung (mm)', () => C('formPinB'), v => { S('formPinB', v); rr(); }, { step: 0.5, min: 0.5, norender: true });
-          } else numRow(gp.body, 'Durchmesser (mm)', () => C('formPinD'), v => { S('formPinD', v); rr(); }, { step: 0.5, min: 0.5, norender: true });
+            numRow(gp.body, 'Alle Löcher: a in Sehnenrichtung (mm)', () => C('formPinA'), v => { pinSizeAll(3, v); rb(); }, { step: 0.5, min: 0.5, norender: true, hint: allHint });
+            numRow(gp.body, 'Alle Löcher: b in Dickenrichtung (mm)', () => C('formPinB'), v => { pinSizeAll(4, v); rb(); }, { step: 0.5, min: 0.5, norender: true });
+          } else numRow(gp.body, 'Alle Löcher: Durchmesser (mm)', () => C('formPinD'), v => { pinSizeAll(2, v); rb(); }, { step: 0.5, min: 0.5, norender: true, hint: allHint });
           numRow(gp.body, 'Tiefe in der Tragfläche (mm)', () => C('formPinDepth'), v => { S('formPinDepth', v); rr(); }, { step: 1, min: 0.5, norender: true,
             hint: 'Bohrtiefe entlang der Bohrachse ab der Trennebene, getrennt für die beiden Teile (Stiftlänge = Summe beider Tiefen). Die Trennebene (Endrippe) steht in der Vorderansicht senkrecht auf der Nasenleiste des letzten Segments (V-Form); Randbogen bzw. Winglet setzen daran an, und die Bohrachse steht senkrecht auf dieser Ebene, also parallel zur Nasenleiste. Mit „V-Form Randbogen / Winglet“ liegt die Trennebene auf der Winkelhalbierenden des Knicks: die Bohrung bleibt gerade und steht in beiden Teilen um den halben Knickwinkel schräg. Achtung bei kurzen Randbögen / engem Übergangsradius: das Loch darf nicht seitlich aus dem Teil austreten.' });
           numRow(gp.body, 'Tiefe im Randbogen / Winglet (mm)', () => C('formPinDepthTip') != null ? C('formPinDepthTip') : C('formPinDepth'), v => { S('formPinDepthTip', v); rr(); }, { step: 1, min: 0.5, norender: true });
@@ -6404,6 +6525,8 @@
             const setP = (j, v) => { const a = pinPts(); a[k][j] = +v || 0; S('formPinPts', a); rr(); };
             numRow(gp.body, T('Loch') + ' ' + (k + 1) + ': ' + T('x ab Nase (mm)'), () => pinPts()[k][0], v => setP(0, v), { step: 1, norender: true });
             numRow(gp.body, T('Loch') + ' ' + (k + 1) + ': ' + T('y ab Nase (mm)'), () => pinPts()[k][1], v => setP(1, v), { step: 0.5, norender: true });
+            const sz = (j, lbl) => numRow(gp.body, T('Loch') + ' ' + (k + 1) + ': ' + T(lbl), () => pinSize(k, j), v => { const a = pinPts(), q = a[k]; while (q.length < 5) q.push(0); q[j] = +v || 0; S('formPinPts', a); rr(); }, { step: 0.5, min: 0.5, norender: true });
+            if (C('formPinShape') === 'rect') { sz(3, 'a in Sehnenrichtung (mm)'); sz(4, 'b in Dickenrichtung (mm)'); } else sz(2, 'Durchmesser (mm)');
           }
           numRow(gp.body, 'Vorschau: Abstand Tragfläche ↔ Abschluss (mm)', () => C('formPinGap'), v => { S('formPinGap', v); prepSources(); draw(); }, { step: 5, min: 0, norender: true,
             hint: 'Nur Darstellung: Tragfläche und Randbogen bzw. Winglet um diesen Abstand in Spannweitenrichtung auseinandergezogen zeigen (0 = zusammen, wie verbaut). Die Bohrungen sind immer eingezeichnet. Der Export ist davon unberührt.' });
@@ -6443,18 +6566,21 @@
     const planTip = C('formPlan') !== 'trap' && !!(pl && !pl.err);
     const tipOpts = planTip ? [['flat', 'Spitze aus dem Grundriss (flacher Deckel)']] : [['round', 'Randbogen (parametrisch)'], ['flat', 'flach (ebener Deckel)']];
     if (planTip) hint(t.body, 'Die Tragfläche verwendet den glatten Grundriss aus dem Planform Creator — dessen Kurve bildet die Spitze bereits. Ein parametrischer Randbogen wird deshalb nicht angehängt (Grundriss auf „Trapeze“ stellen, um ihn zu nutzen).');
-    const wlOk = C('formTarget') === 'ur' || partMode() === 'tip';   // Winglet: Urmodell oder eigenes Formteil
+    const planPt = planTip && planPointed();
+    if (planPt) hint(t.body, 'Der Grundriss läuft spitz zu (Endtiefe unter 15 % der Wurzeltiefe). Auch ein nach unten gezogener Randbogen oder ein Winglet säße dort an einer Rippe von wenigen Millimetern Tiefe und wird deshalb nicht angehängt.');
+    const wlOk = (C('formTarget') === 'ur' || partMode() === 'tip') && !planPt;   // Winglet: Urmodell oder eigenes Formteil, nicht an spitzem Grundriss
     if (wlOk) tipOpts.splice(1, 0, ['droop', 'Randbogen nach unten gezogen (z. B. LS 3)']);
     if (wlOk) { tipOpts.push(['winglet', 'Winglet (mit Übergangsbogen)']); tipOpts.push(['wldraw', 'Winglet aus Zeichnung (Dreitafel)']); }
-    else if (C('formTipMode') === 'droop') hint(t.body, 'Der nach unten gezogene Randbogen ist bei Formhälften der ganzen Tragfläche hinterschnitten — hier wird der flache Abschluss verwendet. Form dafür: Bauteil „nur Randbogen / Winglet“ wählen (Ziel Urmodell geteilt oder Negativform).');
-    else if (C('formTipMode') === 'winglet' || C('formTipMode') === 'wldraw') hint(t.body, 'Winglets gibt es bei Formhälften der ganzen Tragfläche nicht (hinterschnitten) — hier wird der flache Abschluss verwendet. Winglet-Formen: Bauteil „nur Randbogen / Winglet“ wählen (Ziel Urmodell geteilt oder Negativform).');
-    selectRow(t.body, 'Form', tipOpts, () => (planTip && C('formTipMode') === 'round') ? 'flat' : wlOk ? C('formTipMode') : (wlMode(C('formTipMode')) ? 'flat' : C('formTipMode')), v => { S('formTipMode', v); if (v === 'droop' && !C('formDrInit')) applyDroop(C('formDrPreset') in DROOP_PRESETS ? C('formDrPreset') : 'ls3'); if (v !== 'wldraw' && C('formView') === 'wl') S('formView', '3d'); rb(); },
+    else if (!planPt && C('formTipMode') === 'droop') hint(t.body, 'Der nach unten gezogene Randbogen ist bei Formhälften der ganzen Tragfläche hinterschnitten — hier wird der flache Abschluss verwendet. Form dafür: Bauteil „nur Randbogen / Winglet“ wählen (Ziel Urmodell geteilt oder Negativform).');
+    else if (!planPt && (C('formTipMode') === 'winglet' || C('formTipMode') === 'wldraw')) hint(t.body, 'Winglets gibt es bei Formhälften der ganzen Tragfläche nicht (hinterschnitten) — hier wird der flache Abschluss verwendet. Winglet-Formen: Bauteil „nur Randbogen / Winglet“ wählen (Ziel Urmodell geteilt oder Negativform).');
+    const tipE = tipModeEff();
+    selectRow(t.body, 'Form', tipOpts, () => wlOk ? tipE : (wlMode(tipE) ? 'flat' : tipE), v => { S('formTipMode', v); if (v === 'droop' && !C('formDrInit')) applyDroop(C('formDrPreset') in DROOP_PRESETS ? C('formDrPreset') : 'ls3'); if (v !== 'wldraw' && C('formView') === 'wl') S('formView', '3d'); rb(); },
       'Verschließt das Außenende der Tragfläche. Randbogen: Nasen- und Endleistenlinie laufen als Superellipsen zum Bezugspunkt (Vorlagen nach echten Segelflugzeugen); flach: ebener Abschluss an der letzten Rippe; Winglet: Fläche biegt tangential in ein senkrecht/schräg stehendes Winglet mit eigenen Profilen.');
-    if (C('formTipMode') !== 'flat' && !(planTip && C('formTipMode') === 'round') && (wlOk || C('formTipMode') === 'round'))
+    if (tipE !== 'flat' && (wlOk || tipE === 'round'))
       numRow(t.body, 'V-Form Randbogen / Winglet (°)', () => C('formTipDih'), v => { S('formTipDih', v); rr(); }, { step: 0.5, min: -45, max: 60, norender: true,
         hint: 'Zusätzlicher Knick an der letzten Rippe: der ganze Randbogen bzw. das ganze Winglet wird um die Sehnenachse durch die Nase der Endrippe gedreht (positiv = nach oben, zur V-Form der Tragfläche dazu). Die Trennebene zwischen Tragfläche und Abschluss halbiert den Knick — jedes Teil nimmt die Hälfte des Winkels auf. Die Steckungsbohrungen stehen senkrecht auf dieser Ebene und gehen gerade durch beide Teile (je um den halben Knickwinkel schräg zur Spannweite des Teils, dadurch Platz auf beiden Seiten). Wirkt im Urmodell (ganz und getrennt) und bei den Einzelteilen; Formhälften der ganzen Tragfläche bleiben ohne Knick.' });
     const lastChord = () => { const st = stationsAbs(); if (!st.length) return 100; const e = ribExtent(st[st.length - 1].pts); return e.c || 100; };
-    if (C('formTipMode') === 'round' && !planTip) {
+    if (tipE === 'round') {
       selectRow(t.body, 'Vorlage', [['custom', '— eigene Werte —'], ['ellipse', 'Ellipse (klassisch, LS4 / ASW 19)'], ['sichel', 'Sichel (Discus / ASW 27 / Ventus)'], ['raked', 'gerade gepfeilt, Spitze an der Endleiste'], ['hoch', 'hochgezogen, dünner auslaufend (DG / LS)']],
         () => C('formTipPreset') || 'custom', v => {
           S('formTipPreset', v); const P = TIP_PRESETS[v];
@@ -6477,7 +6603,7 @@
       numRow(t.body, 'Schränkung am Ende (°)', () => C('formTipTwist'), v => { S('formTipTwist', v); custom(); rr(); }, { step: 0.5, min: -15, max: 15, norender: true,
         hint: 'Schränkt nur den Randbogen: die Ringe drehen nach außen hin um ihre Nase (0° an der Endrippe, voller Winkel an der Spitze), die Endleiste steigt dabei stetig bis auf die Höhe der um die Nase gedrehten Endrippe an, und die Spitze liegt in der Verlängerung dieser Endleiste (die Nasenlinie zieht zu ihr hoch). Positiv = Endleiste nach oben (Washout), negativ = nach unten. Die Tragfläche bis zur Endrippe bleibt unverändert.' });
     }
-    if (C('formTipMode') === 'winglet' && wlOk) {
+    if (tipE === 'winglet' && wlOk) {
       hint(t.body, 'Vorbild moderne Segelflugzeuge (Maughmer-Winglets, Discus-2 / ASW 28 / LS8): Neigung 15–25° nach außen, Toe-out 2–3°, Nasenpfeilung ~30°, Wurzeltiefe 50–60 % und Spitzentiefe ~25 % der Flügel-Endtiefe, Twist −2°, eigenes Winglet-Profil (z. B. PSU 94-097). Alle Übergänge (Tiefe, Profil, Pfeilung, Anstellung) verlaufen im Übergangsbogen stetig.');
       numRow(t.body, 'Waagrechter Teil: Länge (mm)', () => C('formWlFlatLen'), v => { S('formWlFlatLen', v); rb(); }, { step: 5, min: 0, norender: true,
         hint: 'Verlängert die Fläche vor dem Übergangsbogen waagrecht (in Richtung des letzten Segments, V-Form und Tiefenverlauf laufen weiter). 0 = der Bogen beginnt direkt an der letzten Rippe.' });
@@ -6522,7 +6648,7 @@
       wlProfRow(t.body, 'Wurzel', 'root', rb); wlProfRow(t.body, 'Mitte (optional)', 'mid', rb); wlProfRow(t.body, 'Spitze', 'tip', rb);
       if ((C('formWlProf') || {}).mid) numRow(t.body, 'Lage Mitte (% Winglet-Länge)', () => C('formWlMidPos'), v => { S('formWlMidPos', v); rr(); }, { step: 5, min: 5, max: 95, norender: true });
     }
-    if (C('formTipMode') === 'droop' && wlOk) {
+    if (tipE === 'droop' && wlOk) {
       hint(t.body, 'Nach unten gezogener Randbogen wie bei vielen Segelflugzeugen der 70er und 80er Jahre (z. B. LS 3): die Fläche biegt am Ende tangential in einem Kreisbogen nach unten, die Tiefe nimmt dabei stetig ab, der hängende Teil läuft in einer Spitzenrundung aus. Die Oberseite liegt außen, die Unterseite innen im Bogen; alle Übergänge sind knickfrei. Als Form (Negativform / geteiltes Urmodell) nur als eigenes Bauteil „nur Randbogen / Winglet“ – an der ganzen Tragfläche wäre er hinterschnitten.');
       selectRow(t.body, 'Vorlage', [['custom', '— eigene Werte —'], ['ls3', 'LS 3-artig: fast senkrecht nach unten (85°)'], ['kurz', 'kurz und eng gebogen (70°)'], ['mild', 'leicht hängend (45°)']],
         () => C('formDrPreset') in DROOP_PRESETS ? C('formDrPreset') : 'custom', v => { if (DROOP_PRESETS[v]) applyDroop(v); else S('formDrPreset', 'custom'); rb(); },
@@ -6564,7 +6690,7 @@
         hint: 'Verdrehung des hängenden Teils um seine Nase, im Bogen stetig eingeblendet: positiv = Nase nach außen (zur Oberseite), negativ = nach innen. Meist 0.' });
       wlTipRows(t.body, rr, rb, 'formDr', true, cu);
     }
-    if (C('formTipMode') === 'wldraw' && wlOk) {
+    if (tipE === 'wldraw' && wlOk) {
       hint(t.body, 'Nasenlinie und Endleiste des Winglets werden als Raumkurven gezeichnet — über ihre Projektionen in Aufriss (Biegung, Neigung), Draufsicht (Grundriss, Pfeilung, Toe) und Seitenansicht (Umriss des stehenden Winglets). Ein Griff verschiebt nur die beiden Koordinaten der jeweiligen Ansicht, die Ansichten bleiben so immer widerspruchsfrei. Punkt 0 sitzt fest am Flügelende, die Kurve schließt tangential an Nasen- bzw. Endleistenlinie des letzten Segments an. Neigung und Pfeilung ergeben sich aus der Zeichnung; die Schränkung (Toe-out, Twist) wird je Profil als Winkel angegeben und bleibt beim Bearbeiten der Kurven erhalten — die Endleistenkurve bestimmt nur die Tiefe, die tatsächliche Endleiste ist gestrichelt eingezeichnet. Ausgewählter Punkt zeigt seine Tangentengriffe (wie in Fusion): Ende ziehen = Richtung/Länge der Tangente, Rechtsklick = zurück auf automatisch.');
       const inWl = C('formView') === 'wl';
       const row = document.createElement('div'); row.className = 'row full'; row.style.display = 'grid'; row.style.gridTemplateColumns = '1fr 1fr'; row.style.gap = '6px';
@@ -6774,7 +6900,7 @@
         if (gq.jA != null) stkRows(jStkGrp.body, 'formStkJ' + gq.jA);
         if (gq.jB != null) stkRows(jStkGrp.body, 'formStkJ' + gq.jB);
       } }
-    const pm = partMode(), pmWl = pm === 'tip' && (C('formTipMode') === 'winglet' || C('formTipMode') === 'wldraw');   // nur Beschriftung
+    const pm = partMode(), pmTm = tipModeEff(), pmWl = pm === 'tip' && (pmTm === 'winglet' || pmTm === 'wldraw');   // nur Beschriftung
     const lblRoot = pm === 'tip' ? 'Überstand am Anschluss zur Tragfläche (mm)' : 'Überstand Wurzel (mm)';
     const lblTip = pmWl ? 'Überstand hinter der Winglet-Spitze (mm)' : pm === 'wing' ? 'Überstand hinter der letzten Rippe (mm)' : 'Überstand hinter Randbogen (mm)';
     const hintRoot = pm === 'tip' ? '0 = Form endet an der letzten Rippe der Tragfläche (Profil dort offen, Anschluss an die Tragfläche). Größer: Form läuft über den Anschluss hinaus.' : null;
@@ -6951,7 +7077,7 @@
       selectRow(sg.body, 'Aufteilung', [['len', 'feste Stücklänge (von der Wurzel)'], ['seg', 'Tragflächen-Segmente, je in n Stücke'], ['n', 'gesamt in n gleich lange Stücke'], ['max', 'gleich lang, höchstens max. Länge']],
         () => segOpts().mode, v => { S('formSegMode', v); rb(); },
         'Feste Stücklänge: ab dem Wurzelende immer die gleiche Länge, das letzte Stück ist der Rest. Tragflächen-Segmente: die Trennstellen liegen auf den Segmentgrenzen des Entwurfs (Randbogen und Überstände zählen zum ersten/letzten Segment), jedes Segment wird zusätzlich in n gleich lange Stücke geteilt. Gesamt in n Stücke: gleich lange Stücke über die ganze Länge. Max. Länge: so viele gleich lange Stücke, dass keines länger als der Wert ist.');
-      if (partMode() === 'tip' && wlMode(C('formTipMode')) && C('formTarget') !== 'ur')
+      if (partMode() === 'tip' && wlMode(tipModeEff()) && C('formTarget') !== 'ur')
         selectRow(sg.body, 'Trennebenen (Winglet-Form)', [['part', 'senkrecht zur Trennfläche'], ['back', 'senkrecht zum ebenen Formhinterbau'], ['z', 'senkrecht zur Spannweite (wie Tragfläche)']],
           () => ['back', 'z'].includes(C('formSegDir')) ? C('formSegDir') : 'part', v => { S('formSegDir', v); rb(); },
           'Richtung der Trennebenen bei der gebogenen Winglet-Form. Senkrecht zur Trennfläche: jede Ebene steht quer zum Winglet an ihrer Stelle; die Stücklängen zählen längs des Winglets (Bogenlänge). Senkrecht zum ebenen Formhinterbau: die Ebene steht zusätzlich rechtwinklig auf der Auflagefläche (nur mit Formhinterbau „ebene Auflagefläche“, sonst wie senkrecht zur Trennfläche). Senkrecht zur Spannweite: wie bei der Tragfläche (Ebenen z = konstant). Bei schrägen Ebenen werden Passstifte automatisch gesetzt.');
@@ -7065,7 +7191,7 @@
   }
 
   Object.assign(App, { formSidebar });
-  window.Formenbau = { show, refresh, resize, draw, build, exportUr, exportTop, exportBot, exportWingOnly, exportTipOnly, exportUrStep, exportMoldStep, formStepText, moldStepText, openCmp, closeCmp,
+  window.Formenbau = { show, refresh, resize, draw, build, exportUr, exportTop, exportBot, exportWingOnly, exportTipOnly, exportPrint, printSource, exportUrStep, exportMoldStep, formStepText, moldStepText, openCmp, closeCmp,
     _dbgModel: () => model,   // Test-Hook (STEP-Validierung gegen echte Ringe)
     _test: { grpList, grpOpt, grpCrop, segJoints, exportAllGroups, bendMap, backPlane, segSpine, segPlane3, splitMeshPlane, planOf, planRings, planCheck, fitBSpline, fitTolerance, smoothRib, teThickRing, earClip, splitMeshZ, splitMeshAll, pinSpots, segPlanes, segOpts, segPinAt, segPinPts, segPinSetPts, segPinClick, segPinEditStart, segPinEditStop, segPinEdit: () => segPinEdit, segNoseAt, holeSpots, segLengths, capPins, mergeHoles, wingRings, buildUrParts, tipSpine, partW, bendMesh, buildWith, moldRings, splitRings, partingReparam, partingSheet, partingSection, holeSpots, loftHoles, zipper, buildMold, buildSplit, opts, cutTri, chainSegs, sectionLoops, stationsAbs, exportTransform, toBinarySTL, railCurve, wingletDrawRings, wlXf: () => wlXf, wlHit, wlSel: () => wlSel, urmodellRingStack, stepClean, meas: () => meas, measHit, measThick, measCalc, circle3, measClick, view: () => ({ W, H, cam, center, radius }) } };
 })();

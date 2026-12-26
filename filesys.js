@@ -730,7 +730,7 @@
     const p = App.profEditGet(id);
     const name = ((p && p.name) || 'Profil').replace(/\s+/g, ' ').trim();
     const body = p.map(q => q.x.toFixed(6) + '  ' + q.y.toFixed(6)).join('\n');
-    exportViaPicker(profFileBase(p) + '.dat', name + '\n' + body + '\n', 'text/plain', 'svDat');
+    App.exportViaPicker(profFileBase(p) + '.dat', name + '\n' + body + '\n', 'text/plain', 'svDat');
   }
   // Bearbeitetes Profil als DXF (geschlossene Polylinie, in mm anhand der Sehne).
   function exportProfileDxf(id) {
@@ -738,7 +738,7 @@
     const poly = { closed: true, pts: p.map(q => ({ x: q.x * scale, y: q.y * scale })) };
     const layers = [{ name: 'PROFIL', color: 7, polys: [poly] }];
     const text = Dxf.write(layers, { precision: state.cfg.precision != null ? state.cfg.precision : 4 });
-    exportViaPicker(profFileBase(p) + '.dxf', text, 'application/dxf', 'svDxf');
+    App.exportViaPicker(profFileBase(p) + '.dxf', text, 'application/dxf', 'svDxf');
   }
   // Laden über den (typeigenen) Ladeordner; sonst versteckter Datei-Input.
   async function loadVia(accept, handler, inputId, which) {
@@ -1772,6 +1772,8 @@
     if (window.Auslegung && Auslegung.reset) { try { Auslegung.reset(); } catch (e) {} }
     // Reiter „Profiloptimierung": Ausgangsprofil, Ziele und Ergebnisse zurücksetzen.
     if (window.Profiloptimierung && window.Profiloptimierung.reset) { try { window.Profiloptimierung.reset(); } catch (e) {} }
+    if (window.StrakAuto) { try { window.StrakAuto.reset(); } catch (e) {} }
+    if (window.Flugdaten) { try { window.Flugdaten.reset(); } catch (e) {} }
     // Generierter G-Code, aktive Auswahl, Projekt-Notizen, Projektname.
     state.lastGcode = null; state.gcodeEdited = false;
     state.activeSeg = 0; state.activeSpar = null;
@@ -1869,7 +1871,8 @@
       catch (e) { /* Pfad nicht mehr beschreibbar → Dialog */ }
     }
     const t0 = Date.now();
-    const fh = await exportViaPicker(projFileBase() + '.json', text, 'application/json', 'svProject');
+    // Strg+S speichert ohne Vorschau, „Projekt speichern“ im Menü mit (App.… = umhüllt, exportpreview.js)
+    const fh = await (quick ? exportViaPicker : App.exportViaPicker)(projFileBase() + '.json', text, 'application/json', 'svProject');
     if (fh) { projSaved(); setProjFileHandle(fh); recordRecent(fh); }
     else if (App.lastNativeSave && App.lastNativeSave.t >= t0) {   // über den Systemdialog gespeichert
       projSaved(); setProjFileHandle(null); projNativePath = App.lastNativeSave.path; recordRecent(null, App.lastNativeSave.name);
@@ -1898,6 +1901,7 @@
     if (window.StlBody && StlBody.reset) { try { StlBody.reset(); } catch (e) {} }   // STL-Rumpfmodell des Vorprojekts verwerfen (kommt aus d.cfg.stlBody)
     if (window.Decals && Decals.reset) { try { Decals.reset(); } catch (e) {} }   // Altprojekte ohne cfg.decals: leer starten
     if (window.Aero && Aero.reset) { try { Aero.reset(); } catch (e) {} }   // Rechenergebnisse des Vorprojekts verwerfen
+    if (window.StrakAuto) { try { window.StrakAuto.reset(); } catch (e) {} }   // Strak-Automatik des Vorprojekts verwerfen (kommt aus d.cfg.sauto)
     if (window.AvlFoil && AvlFoil.reset) { try { AvlFoil.reset(); } catch (e) {} }   // Profilentwürfe des Vorprojekts verwerfen (kommen aus d.cfg.foilEd)
     if (App.undoReset) { try { App.undoReset(); } catch (e) {} }
     if (window.RumpfPro && RumpfPro.histReset) { try { RumpfPro.histReset(); } catch (e) {} }   // Rumpf: Rückgängig nur bis zum geladenen Stand
@@ -1983,6 +1987,7 @@
         else App.restoreWings(null);
       } else App.restoreWings(null);
     }
+    if (window.Flugdaten) { try { window.Flugdaten.onLoad(d); } catch (e) { console.warn('Flugdaten', e); } }   // ein Fluggewicht, Ncrit … für alle Aero-Reiter
     // Projekt-Notizen übernehmen (ersetzen den bisherigen Projekt-Satz).
     App.noteBuckets().project = (d.notes && typeof d.notes === 'object') ? Object.assign({}, d.notes) : {};
     // DXF-/SVG-Formen wiederherstellen (Hintergrundbild aus dataURL neu aufbauen).
@@ -2102,7 +2107,7 @@
     loadVia({ 'application/json': ['.json'] }, t => { try { applySettings(JSON.parse(t)); App.buildSidebar(); App.render(); } catch (err) { alert(T('Einstellungen fehlerhaft: ') + err.message); } }, 'fileSettings', 'ldSettings');
   }
   function saveSettingsFile() {
-    exportViaPicker(SETTINGS_FILE, JSON.stringify(collectSettings(), null, 1), 'application/json', 'svSettings');
+    App.exportViaPicker(SETTINGS_FILE, JSON.stringify(collectSettings(), null, 1), 'application/json', 'svSettings');
   }
   function fmtRecentTime(t) {
     if (!t) return '';

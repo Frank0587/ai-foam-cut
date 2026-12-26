@@ -10,6 +10,11 @@
 (function () {
   'use strict';
   const Ti = s => window.I18N ? window.I18N.t(s) : s;   // Übersetzung der Fehlermeldungen
+  let BIN = null;   // entpacktes WebAssembly (für weitere Kerne)
+  // Ein Kern = eine Instanz. window.MeshOCC ist der gemeinsame; MeshOCC.fresh() liefert einen eigenen, der nach Gebrauch samt
+  // Speicher verschwindet: jeder Boolean behält in OpenCascade viel Speicher (bei großen Freiformflächen über 100 MB), und nach
+  // einem Absturz ist ein Kern unbrauchbar. Formen gehören immer zu ihrem Kern (shape.__OC für die STEP-Vorschau).
+  function make() {
   let P = null, oc = null;
   const quiet = () => {};
   function available() { return typeof window.OcadModule === 'function' && !!window.OCAD_WASM_GZ64 && typeof DecompressionStream === 'function' && typeof WebAssembly === 'object'; }
@@ -18,11 +23,13 @@
     if (P) return P;
     if (!available()) return Promise.reject(new Error(Ti('OpenCascade (Volumenkörper) ist in dieser Ausgabe nicht enthalten.')));
     P = (async () => {
-      const bin = atob(window.OCAD_WASM_GZ64), u8 = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-      const ds = new Blob([u8]).stream().pipeThrough(new DecompressionStream('gzip'));
-      const wasm = new Uint8Array(await new Response(ds).arrayBuffer());
-      oc = await window.OcadModule({ wasmBinary: wasm, print: quiet, printErr: quiet });
+      if (!BIN) {
+        const bin = atob(window.OCAD_WASM_GZ64), u8 = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+        const ds = new Blob([u8]).stream().pipeThrough(new DecompressionStream('gzip'));
+        BIN = new Uint8Array(await new Response(ds).arrayBuffer());
+      }
+      oc = await window.OcadModule({ wasmBinary: BIN, print: quiet, printErr: quiet });
       return api;
     })();
     P.catch(() => { P = null; });
@@ -167,8 +174,10 @@
   // Boolean-Ergebnisse sind Verbunde; enthalten sie genau ein Volumen, dieses zurückgeben
   function single(s) { if (kindOf(s) !== 'COMPOUND') return s; const L = explore(s, 'SOLID'); return L.length === 1 ? L[0] : s; }
   function fuseAll(list) { let s = list[0]; for (let i = 1; i < list.length; i++) s = bool('fuse', s, list[i]); return single(unify(s)); }
-  function cut(a, b) { return single(unify(bool('cut', a, b))); }
-  function common(a, b) { return single(unify(bool('common', a, b))); }
+  // Zwischenformen freigeben (Embind räumt nicht selbst auf, der Speicher des Kerns ist begrenzt)
+  function tidy(s) { const u = unify(s), r = single(u); if (u !== s) s.delete(); if (r !== u) u.delete(); return r; }
+  function cut(a, b) { return tidy(bool('cut', a, b)); }
+  function common(a, b) { return tidy(bool('common', a, b)); }
   function reverse(shape) { return shape.Reversed(); }
   // Fläche entlang dir um d verschieben (Push/Pull): Prisma der Fläche anbauen (d > 0) bzw. abziehen (d < 0)
   function pushPull(shape, fis, dir, d) {
@@ -534,10 +543,12 @@
   }
 
   const api = {
-    available, ready, isReady, attach,
+    available, ready, isReady, attach, fresh: () => make().ready(),
     readSTEP, splitBodies, writeSTEP, fromText, tess, faces, faceType, kindOf, valid, volume, bboxOf,
-    transform, translate, fuseAll, cut, common, reverse, pushPull, insertSlab, fillet, hollow, bridge, unify, gapFill,
+    transform, translate, fuseAll, cut, common, box, reverse, pushPull, insertSlab, fillet, hollow, bridge, unify, gapFill,
     get oc() { return oc; }
   };
-  window.MeshOCC = api;
+  return api;
+  }
+  window.MeshOCC = make();
 })();

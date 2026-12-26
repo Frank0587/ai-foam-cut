@@ -4,6 +4,203 @@ Alle nennenswerten Änderungen an **AI Foam Cut** werden hier dokumentiert.
 Format angelehnt an [Keep a Changelog](https://keepachangelog.com/de/).
 Neueste Einträge oben.
 
+## [2.18] — 2026-12-27
+
+### Pause an der Nase: Draht fährt vorher frei (2026-12-26)
+- **Behoben:** Beim Holmschnitt „Nach Oberseitenschnitt (Pause)“ hielt der Draht ohne Nasenverlängerung direkt am Profil an. Jetzt fährt er vor der Pause waagrecht 5 mm nach vorne und kehrt erst nach dem Holmschnitt vor der Nase zurück. Mit einer Nasenverlängerung von mindestens 5 mm (z. B. X-Schnitt) bleibt der Ablauf wie bisher.
+
+### Getrennt geschnittene Holme: Vorschub und Abbrand außen (2026-12-26)
+- **Behoben:** War ein Holmausschnitt außen größer als innen, lief der Draht außen schneller als der Schnittvorschub, und der Abbrand wurde dort zu klein gerechnet. Jetzt hält bei „Nach dem Schnitt“, „Nach Oberseitenschnitt“ und „Nur Holmausschnitte“ immer die schnellere Seite den Schnittvorschub ein, der Abbrand wird mit den gefahrenen Geschwindigkeiten gerechnet.
+- **Ruderfuge gleichmäßig:** Ist die Fuge außen größer, holt der Draht innen in der Luft über dem Profil weiter aus. So läuft er an beiden Seiten gleich schnell und hat denselben Abbrand. Die Fuge im Schaum behält ihre Form.
+- Bestehende G-Codes mit solchen Holmen bitte neu erzeugen.
+
+### Holmausschnitte: Automatisch auf kürzestem Weg (2026-12-26)
+- **Neue Auswahl „Automatisch (kürzester Weg)“** beim Schnittzeitpunkt jedes Holms (Kerndesign → Holmausschnitte). AI Foam Cut rechnet die möglichen Abläufe durch und nimmt den schnellsten, bei Gleichstand den mit weniger Pausen. Abläufe mit Hilfsschnitt durch den Kern, mit verfälschtem Profil oder abgetrenntem Ruder werden nie gewählt.
+- **Zeitanzeige:** Gewählter Ablauf, Laufzeit, Pausen und die Ersparnis gegenüber der vorherigen Einstellung stehen unter den Holmen, der Ablauf auch im Kopf des G-Codes.
+- **Anfahrt durch die Unterschale von vorne oder hinten:** Beim Schlitz an der Unterseite ist die Seite wählbar, im Automatikbetrieb nimmt AI Foam Cut die schnellere. Von der Nullpunktseite aus fährt der Draht direkt hinein, ohne Umweg über den Block.
+- **Behoben:** Beim Schlitz durch die Unterschale fuhr der Draht außen zu schnell. Jetzt hält er an beiden Rippen höchstens den Schnittvorschub ein.
+
+### Gerader Holmschlitz, Nasenschlitz und Warnung (2026-12-26)
+- **Holmschlitz quer durch gepfeilte Flächen:** Neuer Schalter **Darf vorn aus der Nase laufen** beim Holm (Form Trapez, „90° zur Flugrichtung“). Der gerade Schlitz endet dort, wo er die Nase erreicht, das Segment muss dafür nicht mehr geteilt werden. Höhe innen und an der Austrittsstelle sind getrennt einstellbar. Geschnitten wird er als eigener Schnitt nach dem Profil: von oben, wenn die offene Seite oben liegt, sonst durch die Unterschale.
+- **Anfahrt durch die Unterschale:** Bei einem Schlitz an der Unterseite fährt der Draht vor dem Kern hinunter, mit Schnittvorschub waagrecht durch die Unterschale, senkrecht in den Schlitz und auf demselben Weg zurück. Das Profil bleibt unberührt, der Flügel muss nicht kopfüber liegen. Ist die Unterschale zu dünn, wird der Schlitz nicht geschnitten und es erscheint eine Warnung. Nicht möglich bei gestapelten Kernen und bei „Kern vorne/hinten teilen“.
+- **Kein abgetrenntes Ruder:** Ein Scharnierausschnitt, der sich nach unten öffnet, wird als eigener Schnitt von oben nicht mehr ausgeführt, weil der Draht das Ruder abtrennen würde. Stattdessen erscheint eine Warnung mit Abhilfe.
+- **Nasenschlitz:** Im Kerndesign unter **Nasenabschnitt** gibt es die Form **Schlitz (vorn offen)** mit Höhe und Tiefe für Wurzel und Rand, z. B. für einen CFK-Flachstab. Er folgt der Pfeilung und wird im selben Zug wie das Profil geschnitten. Der Rippendesigner übernimmt ihn.
+- **Warnung bei nicht schneidbaren Holmen:** Liegt ein Holm an einer Rippe außerhalb des Profils oder lässt er sich so nicht schneiden, steht das jetzt in der Seitenleiste, in der Profilansicht, im Reiter G-Code und im Kopf des Programms. Bisher fehlte der Holm ohne Hinweis.
+
+### Profildatenbank: Gruppen per Ziehen und Ablegen (2026-12-26)
+- Neue Gruppenliste **Profilgruppen** in der Seitenleiste mit Farbe und Anzahl. Profile einfach aus der Liste auf eine Gruppe ziehen, auf „Ohne Gruppe“ (aus allen Gruppen nehmen) oder auf „Neue Gruppe“.
+- **Mehrere auf einmal:** Strg-Klick und Umschalt-Klick haken Profile an, gezogen werden dann alle angehakten. Mit gedrückter Umschalttaste wird aus der angezeigten Gruppe verschoben.
+- Klick auf eine Gruppe zeigt nur ihre Profile. Umbenennen per Doppelklick, Farbe und Löschen über „⋯“, Reihenfolge durch Ziehen; sie gilt auch in den Aufklappmenüs der Profilwahl.
+- Ohne Ziehen: Rechtsklick auf ein Profil oder **In Gruppe…** unter der Liste. Im Profil selbst sind die Gruppen anklickbare Schaltflächen.
+- Jede Gruppenänderung lässt sich mit **Rückgängig** oder Strg+Z zurücknehmen (12 Sekunden lang, jeweils der letzte Schritt).
+
+### Formenbau: Export für 3D-Druck mit Opferkante (2026-12-25)
+- Neuer Knopf **Export für 3D-Druck (Opferkante)…** in der Gruppe Export: Winglet, Randbogen oder Tragfläche stehen fertig ausgerichtet auf der Endleiste. Das Profil wird in jeder Schicht als Kontur gedruckt, Stützen auf den Profilflächen entfallen.
+- **Opferkante:** dünne Wand mit Fuß unter der Endleiste, nach dem Druck abzutrennen. Die volle Profiltiefe bleibt erhalten. Bei geschwungener Endleiste füllt sie den Abstand zum Druckbett, sodass das Teil überall aufsteht.
+- Die Trennstelle (0,45 mm) läuft bis ins tragende Profil weiter. So lässt der Slicer dort keine Schichten aus, auch nicht mit dem klassischen Wandgenerator.
+- Einstellbar mit direkter Vorschau: Höhe, Stärke an der Endleiste, Wandstärke, Fußbreite und -höhe, Grenzwinkel für selbsttragende Spitzen und Druckraum.
+- Seite wie im Modell, gespiegelt oder beide in einer 3MF. Bei eingeschalteter Segmentierung wird jedes Stück der Tragfläche einzeln ausgerichtet.
+- Hinweise bei zu dünner Endleiste, verbleibenden Überhängen und zu großem Teil.
+
+### Formenbau: Steckungsbohrungen mit eigenem Durchmesser je Loch (2026-12-25)
+- In der Gruppe **Steckungsbohrungen (Bauteil)** hat jedes Loch jetzt einen eigenen **Durchmesser**, bei Rechtecken eigene Maße a und b.
+- **Alle Löcher: Durchmesser** setzt weiterhin alle auf einmal und überschreibt dabei die einzelnen Werte. Bestehende Projekte bleiben unverändert.
+
+### Rumpf: 3D-Druck-Teile als STEP (2026-12-24)
+- In der Gruppe **3D-Druck: Teilen & Rohre** gibt es die Druckteile jetzt auch als **STEP**: alle Teile auf einmal (je Teil eine Datei), einzelne Teile oder **alle in einer STEP-Datei** als getrennte Körper in Einbaulage.
+- Trennstellen und Rohrkanäle liegen wie im STL. Die Kanäle sind echte Bohrungen (Zylinder bzw. Vierkant mit gerundeten Ecken), an jeder Trennfläche offen, am Rohrende ein Sackloch; die Außenhaut bleibt eine glatte Freiformfläche.
+- Vor dem Speichern zeigt eine gemeinsame Vorschau alle Teile auseinandergezogen. Tritt ein Kanal im STEP seitlich aus dem Material, kommt ein Hinweis.
+- Nicht im STEP enthalten (nur im STL): Tragflächenanformung, V- und Höhenleitwerk, Ruder und Rumpfboot.
+
+### Rumpf: mehrere Haubentypen auf einem Rumpf (2026-12-24)
+- In der Gruppe **Kabinenhaube** lassen sich mit **+ Haubentyp** beliebig viele Hauben auf demselben Ausschnitt anlegen (z. B. Libelle H 201). Solange ein Typ gewählt ist, ist der Rumpf fixiert; gezeichnet wird nur die **Oberkante der Haube in der Seitenansicht**.
+- Breite und Querschnitte rechnet das Programm daraus selbst: An der Haubenlinie haben alle Typen genau die Form des Rumpfs (**Unveränderter Rand**), darüber läuft jeder Spant ohne Beule bis zum Rücken. So passt jede Haube auf dieselbe Auflage samt Sicke.
+- Der gewählte Typ gilt für 3D-Ansicht, alle Exporte, Haubenformen im Rumpf Formenbau, Cockpit, Decals und Flugzeug gesamt; Dateinamen enthalten den Namen des Typs. **Alle Haubentypen als STL…/STEP…** gibt sie auf einmal aus.
+- Rumpf ohne Haube wird immer gleich ausgegeben, egal welcher Typ gewählt ist.
+- Nicht im Modus „Grundkörper (Netz 1:1)“: dort zuerst in Grundform + Feinform umwandeln.
+
+### Vorschau vor jedem Export (2026-12-24)
+- Jede Datei, die das Programm ausgibt, wird vor dem Speichern gezeigt. Bisher gab es das für STL, 3MF, STEP und DXF, neu dazu kommen:
+- **G-Code**: Bahnen beider Portale (bzw. Fräsbahn mit Bögen), Eilgänge, Startpunkt, Maße, Schnittweg und Schnittzeit, dazu der Text.
+- **Flugzeug und Tragfläche** (XFLR5, FLZ_Vortex, Planform Creator 2, GMFC): Grundriss und Rippentabelle, aus der fertigen Datei zurückgelesen.
+- **Projekt**: Grundriss aller Tragflächen und aufklappbarer Inhalt. Einstellungen, Werkstoffe, Profildatenbank und Bibliothek ebenfalls mit aufklappbarem Inhalt.
+- **Profile** (.dat, .bez) als Kontur, **CSV** als Tabelle, **PDF** mit allen Seiten, **SVG** als Bild, **Bauanleitung** als Seite, **OBJ** in 3D, AVL-Dateien als Text.
+- STEP-Dateien aus der 3D-Bearbeitung mit exakten CAD-Volumen haben jetzt auch die STEP-Vorschau.
+- **Strg+S** speichert das Projekt weiterhin ohne Zwischenschritt.
+
+### Rumpf: Hintergrundbild mit der Maus drehen und spiegeln (2026-12-24)
+- Neues Bildwerkzeug **Drehen** in der Gruppe „Hintergrundbild“, für Seitenansicht, Draufsicht und Vorderansicht / Spantansicht: Bild mit der linken Maustaste um den Basispunkt (sonst die Bildmitte) ziehen, mit Umschalt in 5°-Schritten. Dazu Knöpfe für Vierteldrehungen (↺ 90°, ↻ 90°).
+- Neue Knöpfe **Spiegeln ↔** (seitenverkehrt) und **Spiegeln ↕** (kopfüber) in denselben Ansichten; der Basispunkt bzw. die Bildmitte bleibt dabei liegen. Sie ersetzen das Häkchen „Bild senkrecht spiegeln“.
+
+### CAD: Befehl „Bild drehen“ für Hintergrundbilder (2026-12-24)
+- Neuer Knopf **Bild drehen** in der Gruppe „Hintergrundbilder“, in der Befehlszeile `BDR`: Basispunkt klicken (oder `M` = Bildmitte), dann Winkel tippen oder Punkt klicken. Das Bild dreht beim Zielen sichtbar mit.
+- **Referenz** (`R`): zwei Punkte auf einer Linie im Bild klicken und deren neuen Winkel eingeben – so wird z. B. eine schief eingescannte Zeichnung mit `0` genau waagrecht.
+
+### DXF-Vorschau vor jedem Export (2026-12-24)
+- Jeder DXF-Export zeigt vor dem Speichern, was in der Datei steht: Konturen je Layer in Farbe, Texte, Gesamtmaß und Maßstab. Layer lassen sich in der Vorschau ausblenden (die Datei bleibt vollständig). Gilt in allen Reitern, wie schon die STL-Vorschau.
+
+### Tragflächenständer: alles aus dem Rumpf übernehmen, Rumpf anzeigen (2026-12-24)
+- Neue Option **Alles aus dem Rumpf übernehmen** (Lage der Tragfläche): Anstellwinkel, Höhe und Abstand der Tragflächenwurzel sowie Lage, V-Winkel und Einstellwinkel des Leitwerks kommen laufend aus den Anformungen im Reiter „Rumpf“. Stützen, Leitwerksstützen und Bohrschablone richten sich danach. Eingestellt werden nur noch Neigung und Höhe des Rumpfs.
+- Leitwerksstützen gibt es damit auch für ein **Höhenleitwerk** (T- und Kreuzleitwerk), nicht nur für V-Leitwerke.
+- Je Seite stehen jetzt ab Werk **zwei Leitwerksstützen** (innen und außen), damit der V-Winkel sicher festliegt. Ältere Projekte mit einer Stütze bekommen einmalig eine zweite dazu.
+- Neuer Export **Alles**: Stützen, Leitwerksstützen, Platten und Bohrschablone auf einmal als STL / 3MF, auch die DXF enthält alle Teile. **Zusammenbau als STL** speichert die Ansicht mit Rumpf zum Prüfen im CAD. Linke und rechte Tragflächenstützen kommen als eigene Spiegelteile (a / b).
+- Die gemeinsame **Grundplatte der Leitwerksstützen** lässt sich in der Rumpfmitte teilen; zwei Schwalbenschwänze richten die Hälften beim Zusammenstecken aus (Spiel einstellbar).
+- Neues Häkchen **Rumpf**: zeigt den Rumpf mit allen Anformungen auf dem Tisch. Warnung, wenn Stützen oder Grundplatten an den Rumpf stoßen oder die Wurzeltiefen nicht zusammenpassen.
+
+### Tragflächenständer: Stützen für ein V-Leitwerk (2026-12-23)
+- Neue Gruppe **V-Leitwerk ausrichten**: Stützen, auf denen beide Hälften mit richtigem V-Winkel und richtiger EWD zur Tragfläche liegen. Die Auflage steht im V-Winkel schräg, links und rechts sind Spiegelteile.
+- Leitwerk frei eingeben, aus dem V-Leitwerk-Anschluss im Reiter „Rumpf“ übernehmen oder eine Tragfläche des Projekts wählen. Höhe aus der Lage zur Tragfläche oder frei.
+- Gemeinsame Grundplatte mit Schlitzen und Mittenkerben (oder einzelne Fußplatten). Export als STL / 3MF und in der DXF des Ständers.
+
+### Flächenservos: Ruderhebel als Platte (2026-12-23)
+- Neues Menü **„Ruderhebel (Platte)“** je Servo im Reiter Flächenservos (bei eingeschalteter Anlenkung mit Ruderhorn): ebene Hebel aus GFK/CFK zum Fräsen oder als 3D-Druck, hochkant ins Ruder geklebt.
+- **Der Fuß passt zwischen die Schalen.** Eigener Wert für die Schalenstärke des Ruders (vorbelegt aus den Steghöhen), dazu Klebespalt und Fußbeginn hinter der Scharnierlinie.
+- **Drei Formen**: Haken (Fuß ganz zwischen den Schalen), gerade mit schräger Oberkante, Zapfen mit Schultern auf der Schale. Der Hals ist nie schmaler als der Kopf.
+- Maße automatisch aus Ruder und Anlenkung oder frei. Vorlagen nach den Zeichnungen der sechs Ruderhebel von Sport Klemm (M115, M147, ML116/MR118, A145 außen und innen, A85/103). Knopf „Horn passend ins Ruder setzen“ stellt Hornhöhe und Hornlage auf die Vorlage ein.
+- Der Hebel dreht im Schnitt mit dem Ruder mit, daneben steht die bemaßte Zeichnung. Angezeigt werden Schlitz in der Schale und nötiger Freiraum vor dem Scharnier; gewarnt wird, wenn der Fuß nicht zwischen die Schalen passt.
+- Export als DXF (Stückzahl, auch alle Servos zusammen), STL / 3MF und in die CAD-Bearbeitung; der Schnitt im CAD hat eine neue Ebene RUDERHEBEL.
+
+### Rumpf-STEP: Anformung des Seitenleitwerks als eingesetzte Fläche (2026-12-20)
+- „Rumpf als STEP…“ (Umfang „Rumpf mit Leitwerk“): Die Anformung nach ErnstV kommt jetzt mit ins STEP. Seitenleitwerk und Anformung sind EIN glatter Körper aus Höhenlinien (Ober-/Unterseite je eine Fläche), sein Fuß ist als Innenrand direkt in die Rumpfhaut eingesetzt – ohne Verschmelzen im CAD-Kern, Endleiste weiter eckig.
+- Fußkante: genau auf die Rumpfhaut gelegt (Knoten eingefügt, bis sie höchstens 0,00002 mm neben der Haut liegt) und mit Parameterkurven auf beiden Flächen geschrieben.
+- Testrumpf (Leitwerk bei x = 760 mm): Rumpf 31 × 51, Leitwerk mit Anformung 193 × 114 Kontrollpunkte, Abweichung 0,011 bzw. 0,015 mm, 17 Flächen, 1,85 MB, Rechenzeit rund 9 s. FreeCAD: gültig, geschlossen, Volumen auf 0,03 % wie das STL; Schneiden, Vereinen und Bohren durch die Anformung klappen. SolidCraft liest die Datei ohne Warnung. Die strenge FreeCAD-Formprüfung meldet an der Fußkante weiter „InvalidCurveOnSurface“: OpenCascade setzt beim Einlesen die Kantentoleranz knapp unter die wahre Abweichung (auch bei 0,000001 mm) – reine Toleranzbuchhaltung.
+- **Anformung über das Heck hinaus** (so beim Start-Rumpf mit automatischer Leitwerkslage): Der Rumpf wird für den Export einige Millimeter über das Ende verlängert, die Anformung dort eingesetzt und der Körper anschließend im CAD-Kern eben am Heck abgeschnitten – nur unterhalb der Leitwerkswurzel, das gepfeilte Leitwerk ragt wie im STL weiter übers Heck. Reicht das Leitwerk selbst übers Heck, schrumpft die Verlängerung mit der Leitwerksdicke, sonst läuft sie glatt auf null aus. Start-Rumpf: 12 Flächen, 2,70 MB, STL-Abstand Median 0,0000 mm, 95 % unter 0,005 mm, Volumen auf 0,05 %; FreeCAD gültig, Schneiden/Vereinen/Bohren klappen; SolidCraft lädt den geschlossenen Körper, meldet aber zwei Schnittkanten am Heck mit bis 0,002 mm Toleranz.
+- Grenzen (dann wie bisher scharfkantig über den CAD-Kern, die Vorschau nennt den Grund): Ruder abgetrennt, Höhenleitwerk auf dem Seitenleitwerk, schräge Anschlusslinie, dicke Endleiste.
+- Kern (stepexport.js): leanPrep/leanSurfY/leanComposeStep, Knoteneinfügen leanInsertU. Alle übrigen STEP-Exporte bleiben byte-gleich.
+
+### Rumpf: Export mit Leitwerk, Cockpit geschlossen (2026-12-20)
+- Neue Auswahl **„Umfang (STL und STEP)“** im Reiter „Rumpf“ unter Export: „Rumpf mit Leitwerk (Cockpit geschlossen, ohne Haube und Rahmen)“ (Standard) oder „nur Rumpfkörper (ohne Leitwerk und Anformungen)“. Sie gilt für „Rumpf als STL…“ und „Rumpf als STEP…“.
+- Cockpit geschlossen: Rumpfhaut läuft über den Haubenbereich durch, ohne Ausschnitt und Sicke. Geprüft: STL mit und ohne Kabinenhaube dicht (keine offenen oder mehrfach genutzten Kanten).
+- STEP mit Seitenleitwerk: Das Leitwerk wird aus waagrechten Profilschnitten ein eigener glatter Körper (Ober-/Unterseite je eine Fläche) und im CAD-Kern (OpenCascade) mit dem Rumpf vereinigt. Testrumpf: Leitwerk 63 × 27 Kontrollpunkte, 0,012 mm Abweichung, Datei 0,47 MB. Ohne Übergänge liegt das STL höchstens 0,006 mm neben der STEP-Fläche.
+- Grenzen: Der Übergang Leitwerk/Rumpf ist im STEP scharfkantig – Anformung und Hohlkehle sind nur im STL (das Runden im CAD-Kern scheitert an der messerscharfen Endleiste; seit dem Eintrag oben kommt die Anformung meist als eingesetzte Fläche mit). V-Leitwerk, Höhenleitwerk, Ruder, Tragflächenanformung und Rumpfboot fehlen im STEP; die Vorschau nennt sie.
+- STEP-Vorschau zeigt jetzt auch Körper aus dem CAD-Kern (getrimmte Flächen): Netz und exakte Flächennormalen von OpenCascade, Zebra wie sonst.
+- STL: Dreiecke ohne Fläche (am Leitwerk, 1540 beim Testrumpf) werden weggelassen; „nur Rumpfkörper“ aus denselben exakten Spantquerschnitten wie das STEP (höchstens 0,012 mm Abstand).
+- Prüfung: FreeCAD gültig und geschlossen; SolidCraft liest die Dateien (Hinweis: zwei Schnittkanten mit 0,000007 mm Toleranz), die strenge FreeCAD-Prüfung bemängelt dieselben Kanten.
+
+### Rumpf Formenbau: Haube Urmodell und Schalenform als STEP (2026-12-20)
+- „STEP speichern…“ im Reiter „Rumpf Formenbau“ gilt jetzt auch für das **Urmodell der Kabinenhaube** und die **Haubenform als Schale** samt Deckeln (auch in Teile geteilt). Vor dem Speichern öffnet sich die STEP-Vorschau mit Zebra-Analyse.
+- Haube Urmodell: Haubenhaut, jede Sickenstufe und der Boden sind je EINE glatte Fläche über beide Seiten, ohne Naht über dem Rücken. Testrumpf: 10 Flächen, 71 × 83 Kontrollpunkte, 0,46 MB, höchstens 0,016 mm Abweichung; ohne Sicke 2 Flächen, 3 Stufen 14 Flächen.
+- Schalenform: Innen- und Außenseite je eine Fläche, Randstreifen und Endflächen eben; Deckel aus Außenbogen und ebenen Flächen. Grundlage ist die exakte Rumpfhaut (Gitter alle 0,5 mm) statt des Rumpfnetzes. Testrumpf: 37 × 22 Kontrollpunkte, 0,06 MB, höchstens 0,006 mm Abweichung; das STL liegt höchstens 0,016 mm neben der STEP-Fläche.
+- Geprüft mit Teilung in 3 Stücke, Rand eingerückt, Wand 6 mm, gekippten bzw. geraden Enden und ohne Deckel: FreeCAD gültig, geschlossen, keine Fehler in der strengen Formprüfung; SolidCraft liest alle ohne Warnung, Volumen wie im STL.
+- Kern (stepexport.js): neue Funktion für geschlossene Körper aus einer Hälfte, deren Enden in der Spiegelebene zusammenlaufen. Alle übrigen STEP-Exporte bleiben byte-gleich.
+
+### Rumpf: eigene Gruppe „Dickenlinie“ (2026-12-20)
+- Neue Gruppe **„Dickenlinie“** in der Seitenleiste des Reiters „Rumpf“ direkt unter den Umrissen. Verlauf für alle Abschnitte auf **Spline** oder **gerade** stellen; bei unterschiedlichen Abschnitten steht dort „gemischt“.
+- Tabelle der Stützpunkte (Steuerspanten der Ei-/Dreieck-Spanten) mit X, Y und Häkchen „gerade“ je Abschnitt, wie bei den Umrissen. Taste **G** in der Seitenansicht schaltet den Abschnitt um, in dem der gewählte Spant liegt; Knopf „Gewählten Spant als Stützpunkt“ setzt einen neuen Knick-/Stützpunkt.
+- Stützpunkte löschen: ✕ je Zeile oder Knopf „− Stützpunkt am gewählten Spant“ (der Spant bleibt, sein Y wird interpoliert; erster/letzter Spant eines Laufs bleibt immer Stützpunkt).
+- Schalter **„Dickenlinie fixieren“** direkt in der Gruppe (derselbe wie unter „Fixieren“); fixiert sind Stützpunkte, Verlauf und Taste G gesperrt.
+
+### Rumpf: Haubenrahmen als STEP mit Vorschau (2026-12-20)
+- Neuer Knopf **„Haubenrahmen als STEP…“** im Reiter „Rumpf“ unter Haubenrahmen, neben dem STL. Vor dem Speichern öffnet sich die STEP-Vorschau mit Zebra-Analyse.
+- Der Rahmen wird ein geschlossener Ring aus glatten Freiformflächen: Außenseite, Innenseite je Sickenstufe, Stufenwände und die beiden Randwände sind je eine Fläche um die ganze Haubenöffnung. Grundlage ist dasselbe Rahmenprofil wie im STL, aber auf der exakten Rumpfhaut statt auf dem Dreiecksnetz. Eine Hälfte wird gerechnet und gespiegelt; vorn und hinten laufen beide Hälften über dem Rücken glatt ineinander.
+- Lage und Achsen wie im STL (auch mit „Z hoch“), die Dateien liegen deckungsgleich übereinander.
+- Testrumpf (Sicke 2 Stufen automatisch, Rahmen 12 mm): 14 Flächen, 35 × 231 Kontrollpunkte, 0,65 MB, höchstens 0,015 mm Abweichung zu den Rahmenquerschnitten; die STL-Punkte liegen höchstens 0,02 mm neben der STEP-Fläche. Ebenso geprüft: eine Stufe mit senkrechter Wand, ohne Sicke, drei Stufen von Hand. FreeCAD: gültig, geschlossen, strenge Formprüfung ohne Fehler; SolidCraft liest alle ohne Warnung, Volumen wie im STL.
+- Reicht der Rahmen höher als die Haube (er liefe über den Rücken hinweg), gibt es statt des STEP einen Hinweis.
+- Kern (stepexport.js): neue Funktion für umlaufende Körper aus zwei spiegelgleichen Hälften ohne Deckelflächen. Alle übrigen STEP-Exporte bleiben byte-gleich.
+
+### Rumpf Formenbau: Formen als STEP mit Vorschau (2026-12-20)
+- Neuer Knopf **„STEP speichern…“** im Reiter „Rumpf Formenbau“ neben „STL speichern…“. Er gilt für die Rumpf-Negativform, die geteilte Halbschale auf der Trennplatte, das Rumpf-Urmodell (auch in Druckstücke geteilt), die Negativform der Kabinenhaube und den Tiefziehklotz. Vor dem Speichern öffnet sich die STEP-Vorschau mit Zebra-Analyse; bei mehreren Teilen (Druckstücke, beide Hälften) nacheinander je eine.
+- Aufbau wie bei den Tragflächenformen: jeder Abschnitt zwischen zwei Formkanten ist EINE glatte Freiformfläche (Kavität, Flansch, Wände, Rücken als Ebenen), Passlöcher sind echte Zylinderbohrungen. Die senkrechte Stirnwand an Nase und Heck wird eine eigene gerade Fläche (0,005 mm schräg).
+- Lage und Achsen wie im STL, die Dateien liegen deckungsgleich übereinander.
+- Testrumpf (1000 mm): Negativform 34 × 76 Kontrollpunkte, 0,17 MB, höchstens 0,018 mm Abweichung zu den Formquerschnitten, alle 6 Passlöcher; gedrehte Trennebene (30°), Druckstücke und Haubenformen ebenfalls höchstens 0,018 mm. FreeCAD: gültig, geschlossen, strenge Formprüfung ohne Fehler; SolidCraft liest alle Teile ohne Warnung.
+- Noch ohne STEP (Hinweis, bitte STL): Huckel/Blutrinne und Formenrand „folgt der Kontur“ (sie laufen an Nase und Heck im Bogen um die Kavität), Negativform ohne Kabinenhaube (Durchbruch), Leitwerksrohr. Fädelstab-Kanäle fehlen im STEP (Bericht weist darauf hin). Haubennegativform ohne Formenrand hat seitlich keine Wandstärke – dafür verlangt der STEP-Export einen Formenrand > 0.
+- **Fehler behoben:** „Rumpf als STEP…“ (Reiter Rumpf) schrieb das Bezugssystem der Datei mit gedreht und verschoben – CAD-Programme zeigten den Rumpf dadurch gekippt und versetzt. Jetzt liegt er wie das STL.
+- Kern (stepexport.js): Spannweitenparameter wahlweise nach Ringlage (vByZ), vorgegebene gerade Abschnitte (ruledZ), Rücklauf-Erkennung ignoriert numerisches Rauschen unveränderlicher Bögen. Die Tragflächen-STEPs sind unverändert (Dateien byte-gleich).
+
+### Rumpf: vier Ansichten gleichzeitig (2026-12-20)
+- Neuer Knopf **„⊞ 4 Ansichten“** in der Leiste unter der Rumpf-Ansicht. Die Zeichenfläche teilt sich in vier Felder: links Seitenansicht (oben) und Draufsicht (unten), rechts Spantansicht (oben) und 3D (unten).
+- **Jede Änderung ist sofort in allen Feldern zu sehen.** Wer z. B. in der Seitenansicht einen Umrisspunkt zieht, sieht die Spantansicht und das 3D-Modell gleich mitgehen.
+- **Größe der Felder frei einstellbar:** Den senkrechten Trennbalken bzw. die waagrechten Trennbalken je Spalte ziehen. Ein Doppelklick auf einen Balken setzt ihn zurück. Die Aufteilung wird im Projekt gespeichert.
+- **In jedem Feld wird wie gewohnt bearbeitet:** Griffe ziehen, Doppelklick zum Einfügen, Rechtsklick zum Löschen, Rad zum Zoomen. In 3D dreht man das Modell, und der Ansichtswürfel steht im 3D-Feld. Ein Klick in ein Feld macht es aktiv (blauer Rahmen). Die Seitenleiste und die Tasten (Pfeile, Entf, G) gelten dann für dieses Feld.
+- Mit den Knöpfen 3D, Seitenansicht, Draufsicht, Spant oder Schnitt geht es zurück zur Einzelansicht.
+- Bei sehr großen Rümpfen (Aufbau über 0,12 s) zeigt das 3D-Feld während des Ziehens den vorigen Stand. Nach dem Loslassen wird es nachgerechnet, damit das Ziehen flüssig bleibt.
+
+### Rumpf: einfacher Start-Rumpf zum Selberzeichnen (2026-12-20)
+- **Ein neues Projekt beginnt im Reiter „Rumpf“ jetzt mit einem schlichten Start-Rumpf** statt mit der ASW-20-Vorlage: 1000 mm lang, nur 3 Spanten (Nase, dickste Stelle bei X 350, Heck).
+- **Die Dickenlinie ist gerade** (breiteste Stelle überall bei Y 0, linear zwischen den Spanten).
+- **Die Spanten sind eiförmig, aber nahe am Kreis:** an der dicksten Stelle 50 mm nach oben, 42 mm nach unten und 45 mm halbe Breite. Das Heck bleibt stumpf (24 × 22 mm) für das Leitwerk.
+- Unter „Vorlagen & Hauptmaße“ holt der neue Knopf **„Start-Rumpf (3 Spanten, zum Selberzeichnen)“** diese Form jederzeit zurück. Die Segler- und die Kastenrumpf-Vorlage gibt es weiterhin.
+- Bestehende Projekte behalten ihren Rumpf.
+
+### Rumpf: Export als STEP mit Vorschau (2026-12-19)
+- Neuer Knopf **„Rumpf als STEP…“** im Reiter „Rumpf“ unter Export, neben dem STL. Der Rumpf wird ein echter Volumenkörper aus vier Flächen: je Seite eine glatte Freiformfläche (Naht oben und unten in der Symmetrieebene), Bug- und Heckfläche eben.
+- Grundlage sind die exakten Spantquerschnitte, dicht entlang der Rumpfachse abgetastet. Beim Testrumpf (1081 mm, 13 Spanten) weicht die Fläche höchstens 0,015 mm ab, die Datei hat 0,17 MB (47 × 48 Kontrollpunkte).
+- Achsen und Lage wie im STL (Schalter „Achsen im STL“), die Dateien liegen also deckungsgleich übereinander.
+- Vor dem Speichern öffnet sich die STEP-Vorschau mit Zebra-Analyse.
+- Geprüft: FreeCAD gültig und geschlossen, strenge Formprüfung ohne Fehler; SolidCraft liest die Datei ohne Warnung. Volumen 0,06 % über dem STL (das Dreiecksnetz liegt innen).
+- Enthalten ist nur der Rumpfkörper. Tragflächenanformung, Leitwerk und Rumpfboot fehlen im STEP; der Bericht weist darauf hin. Sprungstellen und scharfe Ecken werden leicht geglättet.
+
+### Formenbau: Formhälften als schlanke Freiformfläche (2026-12-19)
+- **„Form oben/unten als STEP…“ und „Urmodell oben/unten als STEP…“ (geteiltes Urmodell) schreiben jetzt ebenfalls schlanke Freiformflächen.** Jeder Abschnitt zwischen zwei Formkanten wird EINE glatte B-Spline-Fläche: Kavität, beide Flansche, Wände, Rückseite und die Stufe der eckigen Endleiste. Die Kanten erkennt der Export selbst aus den Formquerschnitten.
+- **Die Kavität ist so glatt wie das Urmodell.** Die Zebra-Streifen laufen von der Wurzel bis in die Ellipsenspitze ohne Wellen, beim bisherigen Weg waren nahe der Wurzel leichte Wellen zu sehen.
+- **Beispiel VJX.glide:** Form oben 60 × 49 Kontrollpunkte, 0,30 MB statt 57 MB, höchstens 0,010 mm Abweichung zu den Formquerschnitten; Form unten 66 × 57, 0,36 MB, 0,013 mm. Das Volumen stimmt mit den Querschnitten bis auf die Passbohrungen überein. FreeCAD liest gültige, geschlossene Körper, SolidCraft liest alle Hälften ohne Warnung.
+- **Passbohrungen** sind echte senkrechte Zylinderbohrungen wie im STL, auch in schrägen Flanschflächen, die der V-Form folgen. Ihr Rand ist dort die exakte Schnittkurve von Bohrung und Freiformfläche. Beim VJX sind damit alle 6 Bohrungen je Hälfte im STEP (bisher und beim alten Weg nur die 2 in ebenen Flanschen). Lässt sich eine Bohrung nicht setzen, etwa über einer Flächengrenze, bleibt sie nur im STL, und der Bericht in der Vorschau nennt die Zahl (z. B. 4/6).
+- **Ebene Formflächen** (Rückseite, Wände) sind echte Ebenen statt ebener Freiformflächen. FreeCAD meldet in der strengen Formprüfung (BOP) damit keinen einzigen Fehler mehr, vorher bemängelte es die Bohrungsränder.
+- **An der Ellipsenspitze** endet die Kavität in einer Stufe. Der Übergang dorthin ist jetzt eine gerade Fläche, die mindestens 1,2° ansteigt. Vorher stießen dort Flächen mit fast parallelen Kanten aneinander, was SolidCraft als fehlerhafte Ecke meldete.
+- **Gleiche Auswahl wie beim Urmodell:** „STEP-Flächen“ (schlanke Freiformfläche oder bisher) und „Toleranz Freiformfläche (mm)“ stehen jetzt auch bei den Formhälften. Wird die Toleranz verfehlt, nimmt der Export automatisch den bisherigen Weg. Gebogene Winglet-Formen bleiben beim bisherigen Weg.
+- **Vorschau mit Bericht:** Auch die Formhälften zeigen vor dem Speichern Verfahren, Kontrollpunkte, Abweichung und Dateigröße.
+
+### Formenbau: kein Randbogen an spitz zulaufendem Grundriss (2026-12-19)
+- **Unter der Ellipsenspitze hing ein schmaler Zipfel,** wenn bei glattem Grundriss aus dem Planform Creator der „nach unten gezogene Randbogen“ eingestellt war. Er saß an der letzten Rippe, die dort nur 3 mm tief ist.
+- **Läuft der Grundriss spitz zu** (Endtiefe unter 15 % der Wurzeltiefe), wird jetzt weder ein hängender Randbogen noch ein Winglet angehängt. Die Spitze kommt allein aus dem Grundriss, wie bisher schon beim parametrischen Randbogen. Unter „Randbogen / Wingtip“ erklärt ein Hinweis den Grund.
+- Die Einstellung bleibt im Projekt gespeichert und wirkt wieder, sobald der Grundriss auf „Trapeze“ steht.
+
+### STEP-Export: Vorschau mit Zebra-Analyse (2026-12-19)
+- **Vor jedem STEP-Export aus dem Formenbau** (Urmodell, Form oben/unten) öffnet sich eine 3D-Vorschau. Erst „Speichern…“ schreibt die Datei, „Abbrechen“ verwirft sie.
+- **Die Vorschau zeigt, was in der Datei steht:** Die fertige STEP-Datei wird zurückgelesen, die Flächen werden exakt ausgewertet (B-Spline, eben, Zylinder der Passbohrungen). Die Normalen kommen aus der Fläche selbst, nicht aus einem Dreiecksnetz.
+- **Zebra-Streifen** zeigen die Glätte: Über einen glatten Übergang laufen sie ohne Versatz und ohne Knick weiter, Wellen in den Streifen zeigen Beulen. Streifenzahl und Richtung sind einstellbar, Drehen verschiebt die Streifen über die Fläche. Daneben „Schattiert, Flächen farbig“, Flächenränder und Kontrollnetz zum Einblenden.
+- **Angaben neben der Ansicht:** Maße, Zahl und Art der Flächen, Kontrollpunkte, Prüfung auf geschlossenen Körper (jede Kante gehört zu genau zwei Flächen) und Dateigröße. Beim Urmodell steht zusätzlich der Bericht der schlanken Fläche (Kontrollpunkte, Abweichung).
+- Die 3D-Bearbeitung zeigt die Vorschau für ihre Facetten-STEP-Dateien ebenso. Von OpenCascade geschriebene Dateien gehen wie bisher ohne Vorschau durch. Dateien über 80 MB werden nicht dargestellt, lassen sich aber speichern.
+
+### Formenbau: STEP als schlanke Freiformfläche (2026-12-19)
+- **Neue Auswahl „STEP-Flächen“ beim Urmodell, Standard „Schlanke Freiformfläche“:** Ober- und Unterseite sind je EINE glatte B-Spline-Fläche mit wenigen Kontrollpunkten, die eckige Endleiste (Endleistendicke) ist eine eigene Fläche. Nur an Knickstellen, etwa am Übergang zum hängenden Randbogen, beginnt eine neue Fläche.
+- **Beispiel VJX.glide (elliptisch, Endleiste 0,5 mm, hängender Randbogen):** 43 × 107 Kontrollpunkte und 0,36 MB statt über 100 MB. Höchstens 0,015 mm Abweichung zu den Formenbau-Querschnitten, auch an der Ellipsenspitze und im Randbogen. Zum theoretischen Strak aus Planform Creator 2 sind es höchstens 0,039 mm, so viel wie bei den Formenbau-Querschnitten selbst. FreeCAD liest einen gültigen, geschlossenen Körper ohne Fehler in der Formprüfung.
+- **Gilt für alle Teile des Urmodells:** ganze Tragfläche, nur Tragfläche, nur Randbogen, geschlossene Endleiste (Endleistendicke 0) und beide Hälften gespiegelt. Bei gespiegelten Teilen wird eine Hälfte berechnet und exakt gespiegelt, linke und rechte Form sind damit identisch. Kleine Knicke wie die V-Form an der Wurzel bleiben scharf.
+- **SolidCraft liest die Datei jetzt ohne Warnung** und baut daraus Formhälften (Block minus Flügel, teilen). Dafür läuft das Kontrollnetz nirgends zurück, und die Deckel sind so ausgerichtet, wie strenge CAD-Kerne es prüfen.
+- **Neues Feld „Toleranz Freiformfläche (mm)“,** Standard 0,02 mm. Eine kleinere Toleranz ergibt mehr Kontrollpunkte.
+- **Rückfall:** Verfehlt die schlanke Fläche ihre Toleranz, nimmt der Export automatisch die B-Spline-Querschnitte, danach „Bézier durch die Rippenpunkte“. Nach dem Export meldet ein Hinweis Verfahren, Kontrollpunkte, Abweichung und Dateigröße.
+- **Bisher unbemerkt:** Beim VJX fiel „B-Spline-Kurven“ still auf die Punkte-Fläche zurück und schrieb 106 MB. Ein solcher Rückfall steht jetzt im Hinweis nach dem Export. Projekte, in denen „B-Spline-Querschnitte“ ausdrücklich gewählt ist, behalten diese Einstellung.
+
 ## [2.17] — 2026-12-13
 
 ### Browser-Variante zeigt die Versionsnummer (2026-12-13)

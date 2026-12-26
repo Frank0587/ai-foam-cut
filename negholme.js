@@ -119,7 +119,7 @@
         });
         if (!best) return;
         const [a, b] = best.rg;
-        const kh = App.sparKerfHalf(o.sp, ctx.cut, o.gr.poly, o.gt.poly, o.gr.lead, o.gt.lead);
+        const kh = App.sparKerfHalf(o.sp, ctx.cut, o.gr.poly, o.gt.poly, o.gr.lead, o.gt.lead, true);
         const ins = App.sparHoleInsert(rp.slice(a, b + 1), tp.slice(a, b + 1), o.gr, o.gt, kh, o.surfR, o.surfT, App.sparProportional(o.sp));
         if (ins && ins.root.length === ins.tip.length) inserts.push({ i: ins.i + a, root: ins.root, tip: ins.tip });
       } catch (e) { /* einzelnen Holm überspringen */ }

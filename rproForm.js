@@ -146,7 +146,7 @@
     const sgn = (i, j, k) => { const A = Q[i], B = Q[j], C = Q[k]; return (B[0] - A[0]) * (C[1] - A[1]) - (B[1] - A[1]) * (C[0] - A[0]); };
     const addTop = (i, j, k, isBand) => { const t = sgn(i, j, k) < 0 ? [i, k, j] : [i, j, k]; top.push(t); if (isBand) band.push(t); };
     // Passlöcher: Bandvierecke über die Lochbreite durch einen Reißverschluss um den Kreis ersetzen
-    const skip = new Set(), used = [-1, -1]; let skipped = 0;
+    const skip = new Set(), used = [-1, -1], placed = []; let skipped = 0;
     if (o.bands) for (const h of (o.holes || [])) {
       const a0 = h.row ? n - 2 : 0;
       let cA = -1, cB = -1;
@@ -156,7 +156,7 @@
       for (let c = cA; ok && c <= cB; c++) if ((c < cB && !(xs[c + 1] - xs[c] > 1e-6)) || Math.abs(cols[c][a0][0] - hu) < h.r + 1 || Math.abs(cols[c][a0 + 1][0] - hu) < h.r + 1) ok = false;
       if (!ok) { skipped++; continue; }
       const u0 = cols[cA][a0][0], u1 = cols[cA][a0 + 1][0];
-      used[h.row] = cB;
+      used[h.row] = cB; placed.push({ x: h.x, u: hu, r: h.r });
       const O = [], I = [], M = 32;
       for (let c = cA; c <= cB; c++) O.push(id(c, a0));
       for (let c = cB; c >= cA; c--) O.push(id(c, a0 + 1));
@@ -218,7 +218,7 @@
     };
     for (const t of top) emit(t, SF[t[0]] && SF[t[1]] && SF[t[2]] ? 0 : 1);
     for (const t of rest) emit(t, 1);
-    return { v: new Float32Array(v), ft: new Uint8Array(ft), skipped };
+    return { v: new Float32Array(v), ft: new Uint8Array(ft), skipped, placed };
   }
 
   // ---------- Stücke aus einer Quelle ----------------------------------------------------------------
@@ -244,6 +244,7 @@
       }
       const m = blockMesh(cols, xs, { zb: o.type === 'neg' ? src.hMax + o.back : -o.back, bands, holes, surf: (c, a) => c >= c0 && c < c0 + nReal && a >= off && a < off + nRows && (!src.surf || src.surf(xs[c], a - off)),
         drop: src.drop ? (cc, a) => a === off + src.drop.row && cc >= c0 && cc + 1 < c0 + nReal && xs[cc] >= src.drop.x0 - 1e-6 && xs[cc + 1] <= src.drop.x1 + 1e-6 : null });
+      m.geo = { cols, xs, zb: o.type === 'neg' ? src.hMax + o.back : -o.back, holes: m.placed, drop: !!src.drop };   // für den STEP-Export
       skipped += m.skipped; out.push(m);
     }
     return { list: out, skipped };
@@ -466,9 +467,9 @@
    * Spiel versetzt: alle Stufenkanten rücken um „play" in die Haube, alle Tiefen werden um „play" kleiner.
    * Hinter der letzten Stufe füllt ein Kern den Ausschnitt (Wand gerade zur Mittelebene, wie der Ausschnitt im Rumpf).
    * Ohne Sicke: nur Haut + Kern. -> { v (beide Hälften, Modellkoordinaten), ft (0 Haut, 1 Innenstruktur) } | null */
-  function canUr(S, c, warn) {
-    const kh = S.api.canopy; if (!kh || !kh.sd) return null;
-    const G = S.G, K = S.K, NB = S.NB, sk = kh.sicke || null, play = Math.max(0, +c.can.play || 0), dp = d => (d > 0 ? Math.max(0.1, d - play) : 0);   // Haubenrand bleibt mindestens 0,1 mm dick
+  // Stufen der Unterseite (auch für den STEP-Export): Grenzen th (Abstand zur Schnittlinie), Tiefe dLo..dHi je Streifen 1 … n
+  function canUrSpec(kh, c) {
+    const sk = kh.sicke || null, play = Math.max(0, +c.can.play || 0), dp = d => (d > 0 ? Math.max(0.1, d - play) : 0);   // Haubenrand bleibt mindestens 0,1 mm dick
     const th = [], dLo = [0], dHi = [0];
     if (sk) for (let k = 0; k < sk.n; k++) {
       th.push(k * sk.w + play);
@@ -476,84 +477,14 @@
       dLo.push(dp((k + 1) * sk.d)); dHi.push(dp((k + 1) * sk.d));
     }
     th.push((sk ? sk.n * sk.w : 0) + play);
-    const n = th.length - 1;
+    return { th, dLo, dHi, sk, play };
+  }
+  function canUr(S, c, warn) {
+    const kh = S.api.canopy; if (!kh || !kh.sd) return null;
+    const G = S.G, { th, dLo, dHi, sk, play } = canUrSpec(kh, c);
     if (!sk) warn.push(T('Keine Sicke eingeschaltet (Rumpf, Gruppe „Kabinenhaube") — das Urmodell der Haube bekommt keine Innenstruktur.'));
     else if (sk.d - play < 0.2) warn.push(T('Spiel fast so groß wie die Vertiefung der Sicke — der Haubenrand wird dünner als 0,2 mm (mindestens 0,1 mm bleiben stehen).'));
-    const gid = (a, b) => a * NB + b, GP = new Array(K * NB);
-    for (let b = 0; b < NB; b++) for (let a = 0; a < K; a++) {
-      const P = G[a][b]; let sd = kh.sd(P[0], P[1]);
-      for (const t of th) if (Math.abs(sd - t) < 1e-7) sd = t + 2e-7;
-      let iy = 0, iz = 0;
-      if (a === 0) iy = -1; else if (a === K - 1) iy = 1;
-      else {
-        let ap = a - 1, an = a + 1; const same = q => Math.abs(q[1] - P[1]) + Math.abs(q[2] - P[2]) < 1e-9;
-        while (ap > 0 && same(G[ap][b])) ap--; while (an < K - 1 && same(G[an][b])) an++;
-        const ty = G[an][b][1] - G[ap][b][1], tz = G[an][b][2] - G[ap][b][2], l = Math.hypot(ty, tz);
-        if (l > 1e-9) { iy = -tz / l; iz = ty / l; }
-      }
-      GP[gid(a, b)] = { id: 'v' + gid(a, b), P, I: [iy, iz], s: sd, tag: -1 };
-    }
-    const V = [], vmap = new Map(), tris = [], ft = [];
-    const at = (pt, d, fl) => {
-      const key = pt.id + '|' + Math.round(d * 1e6) + (fl ? 'F' : ''); let i = vmap.get(key);
-      if (i == null) { i = V.length; V.push([pt.P[0], pt.P[1] + pt.I[0] * d, fl ? 0 : Math.max(0, pt.P[2] + pt.I[1] * d)]); vmap.set(key, i); }
-      return i;
-    };
-    // Tiefe der Unterseite im Streifen j (1 … n)
-    const dep = (pt, j) => pt.tag >= 0 ? (pt.tag === j ? dHi[j] : dLo[j]) : dLo[j] + (dHi[j] - dLo[j]) * clamp((pt.s - th[j - 1]) / (th[j] - th[j - 1]), 0, 1);
-    const skin = pt => at(pt, 0), under = (pt, j) => at(pt, dep(pt, j)), floor = pt => at(pt, dHi[n], true);
-    const cross = new Map();
-    const crossPt = (u, w, k) => {
-      const lo = u.id < w.id ? u : w, hi = lo === u ? w : u, key = 'e' + lo.id + '_' + hi.id + '_' + k; let q = cross.get(key);
-      if (!q) {
-        const t = (th[k] - lo.s) / (hi.s - lo.s), L = (p, r) => p + (r - p) * t; let iy = L(lo.I[0], hi.I[0]), iz = L(lo.I[1], hi.I[1]); const l = Math.hypot(iy, iz);
-        if (l > 1e-9) { iy /= l; iz /= l; }
-        q = { id: key, P: [L(lo.P[0], hi.P[0]), L(lo.P[1], hi.P[1]), L(lo.P[2], hi.P[2])], I: [iy, iz], s: th[k], tag: k }; cross.set(key, q);
-      }
-      return q;
-    };
-    let nzSum = 0;
-    for (let a = 0; a + 1 < K; a += Math.max(1, K >> 3)) for (let b = 0; b + 1 < NB; b += Math.max(1, NB >> 4)) { const p = G[a][b], q = G[a + 1][b + 1], r = G[a][b + 1]; nzSum += (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]); }
-    const rev = nzSum < 0;
-    const add = (i, j, k, f) => { if (i === j || j === k || i === k) return; tris.push(rev ? [i, k, j] : [i, j, k]); ft.push(f); };
-    const splitTri = (A, B, Cc) => {
-      const ring = [], tv = [A, B, Cc];
-      for (let e = 0; e < 3; e++) {
-        const u = tv[e], w = tv[(e + 1) % 3]; ring.push(u);
-        const ks = []; for (let k = 0; k <= n; k++) if ((th[k] - u.s) * (th[k] - w.s) < 0) ks.push(k);
-        if (u.s > w.s) ks.reverse();
-        for (const k of ks) ring.push(crossPt(u, w, k));
-      }
-      for (let j = 0; j <= n + 1; j++) {
-        const lo = j === 0 ? -Infinity : th[j - 1], hi = j > n ? Infinity : th[j], poly = ring.filter(q => q.s >= lo && q.s <= hi), m = poly.length;
-        if (m < 3) continue;
-        if (j >= 1) for (let i = 1; i + 1 < m; i++) {
-          const s0 = skin(poly[0]), s1 = skin(poly[i]), s2 = skin(poly[i + 1]);
-          add(s0, s1, s2, 0);
-          if (j <= n) { const u0 = under(poly[0], j), u1 = under(poly[i], j), u2 = under(poly[i + 1], j); if (u0 !== s0 || u1 !== s1 || u2 !== s2) add(u0, u2, u1, 1); }
-        }
-        if (j <= n) for (let i = 0; i < m; i++) {   // Stufenwand an der oberen Grenze des Streifens j
-          const X = poly[i], Y = poly[(i + 1) % m];
-          if (X.tag === j && Y.tag === j) {
-            const up = q => (j === 0 ? skin(q) : under(q, j)), dn = q => (j < n ? under(q, j + 1) : floor(q));
-            add(up(X), up(Y), dn(Y), 1); add(up(X), dn(Y), dn(X), 1); break;
-          }
-        }
-      }
-    };
-    for (let a = 0; a + 1 < K; a++) for (let b = 0; b + 1 < NB; b++) {
-      const p00 = GP[gid(a, b)], p10 = GP[gid(a + 1, b)], p01 = GP[gid(a, b + 1)], p11 = GP[gid(a + 1, b + 1)];
-      splitTri(p00, p11, p01); splitTri(p00, p10, p11);
-    }
-    if (!tris.length) return null;
-    const nT = tris.length, v = new Float32Array(nT * 18), f2 = new Uint8Array(nT * 2);
-    for (let i = 0; i < nT; i++) {
-      const t = tris[i], p = V[t[0]], q = V[t[1]], r = V[t[2]];
-      v.set([p[0], p[1], p[2], q[0], q[1], q[2], r[0], r[1], r[2]], i * 9);
-      v.set([p[0], p[1], -p[2], r[0], r[1], -r[2], q[0], q[1], -q[2]], (nT + i) * 9);
-      f2[i] = f2[nT + i] = ft[i];
-    }
-    return { v, ft: f2 };
+    return RumpfPro.canopyBody(G, kh, { th, dLo, dHi });
   }
 
   /* Haubenform als Schale (Vorbild Libelle 1:5, Teile L1–L4): Hohlraum = Rumpffläche über einer ebenen Randfläche,
@@ -600,7 +531,8 @@
     return out;
   }
   // Ebene schneidet das Gitter, Halbring von oben bis zur Randebene, nach Bogenlänge neu verteilt, gespiegelt: 2·SH_M + 1 Punkte | null
-  function shellRing(G, pl, F) {
+  function shellRing(G, pl, F, HM) {
+    const SM = HM || SH_M;
     const h = [];
     for (const row of G) {
       let hit = null;
@@ -622,13 +554,13 @@
     pts[0][2] = 0;
     const cum = [0]; for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1], pts[i][2] - pts[i - 1][2]));
     const half = []; let j = 0;
-    for (let k = 0; k <= SH_M; k++) {
-      const s = cum[cum.length - 1] * k / SH_M; while (j < pts.length - 2 && cum[j + 1] < s) j++;
+    for (let k = 0; k <= SM; k++) {
+      const s = cum[cum.length - 1] * k / SM; while (j < pts.length - 2 && cum[j + 1] < s) j++;
       const dd = cum[j + 1] - cum[j], t = dd > 1e-12 ? clamp((s - cum[j]) / dd, 0, 1) : 0;
       half.push([0, 1, 2].map(q => pts[j][q] + (pts[j + 1][q] - pts[j][q]) * t));
     }
-    const R = []; for (let k = SH_M; k >= 1; k--) R.push([half[k][0], half[k][1], -half[k][2]]);
-    for (let k = 0; k <= SH_M; k++) R.push(half[k]);
+    const R = []; for (let k = SM; k >= 1; k--) R.push([half[k][0], half[k][1], -half[k][2]]);
+    for (let k = 0; k <= SM; k++) R.push(half[k]);
     return R;
   }
   function triSink() {
@@ -669,16 +601,16 @@
     const place = (v, off) => mapV(v, (x, y, z) => [x + F.d[0] * off, y + F.d[1] * off, z]);
     for (let k = 0; k + 1 < bd.length; k++) {
       const m = shellPiece(Gi, Go, F, bd[k], bd[k + 1]); if (!m) throw new Error(bad);
-      const f = finish(mapV(m.v, (x, y, z) => [(x - F.A[0]) * F.d[0] + (y - F.A[1]) * F.d[1], -z, (x - F.A[0]) * F.n[0] + (y - F.A[1]) * F.n[1]]));
+      const mv = mapV(m.v, (x, y, z) => [(x - F.A[0]) * F.d[0] + (y - F.A[1]) * F.d[1], -z, (x - F.A[0]) * F.n[0] + (y - F.A[1]) * F.n[1]]), mn = minOf(mv), f = finish(mv);
       const nm = bd.length > 2 ? '_' + T('teil') + String(k + 1).padStart(2, '0') : '', off = gapOf(k);
-      items.push({ name: 'haubenform_schale' + nm, v: place(m.v, off), ft: m.ft, out: f.v, dim: f.dim, vol: f.vol });
+      items.push({ name: 'haubenform_schale' + nm, v: place(m.v, off), ft: m.ft, out: f.v, dim: f.dim, vol: f.vol, step: { shell: { S, F, wall, ins, s0: bd[k], s1: bd[k + 1], mn } } });
     }
     const t = Math.max(1, +q.lidT || 1), g = Math.max(0, +q.gap || 0);
     const lid = (on, s, deg, dir, name, off) => {
       if (!on) return;
       const m = shellLid(Go, F, s, deg, t, dir); if (!m) { warn.push(T('Deckel passt nicht: Die Deckelebene liegt außerhalb des Rumpfs.')); return; }
-      const P = m.pl, f = finish(mapV(m.v, (x, y, z) => [(x - P.O[0]) * P.e[0] + (y - P.O[1]) * P.e[1], -z, dir * ((x - P.O[0]) * P.m[0] + (y - P.O[1]) * P.m[1])]));
-      items.push({ name, v: place(m.v, off), ft: m.ft, out: f.v, dim: f.dim, vol: f.vol });
+      const P = m.pl, mv = mapV(m.v, (x, y, z) => [(x - P.O[0]) * P.e[0] + (y - P.O[1]) * P.e[1], -z, dir * ((x - P.O[0]) * P.m[0] + (y - P.O[1]) * P.m[1])]), mn = minOf(mv), f = finish(mv);
+      items.push({ name, v: place(m.v, off), ft: m.ft, out: f.v, dim: f.dim, vol: f.vol, step: { lid: { S, F, wall, ins, s, deg, t, dir, mn } } });
     };
     lid(q.lidF, 0, q.angF, -1, 'haubenform_deckel_vorne', -g);
     lid(q.lidR, F.L, q.angR, 1, 'haubenform_deckel_hinten', gapOf(bd.length - 2) + g);
@@ -686,6 +618,7 @@
   }
 
   // ---------- Abbildung in Modell- und Druckkoordinaten -------------------------------------------
+  function minOf(v) { const mn = [Infinity, Infinity, Infinity]; for (let i = 0; i < v.length; i += 3) for (let k = 0; k < 3; k++) if (v[i + k] < mn[k]) mn[k] = v[i + k]; return mn; }
   function mapV(v, f) { const o = new Float32Array(v.length); for (let i = 0; i < v.length; i += 3) { const q = f(v[i], v[i + 1], v[i + 2]); o[i] = q[0]; o[i + 1] = q[1]; o[i + 2] = q[2]; } return o; }
   function volume(v) { let s = 0; for (let i = 0; i < v.length; i += 9) s += v[i] * (v[i + 4] * v[i + 8] - v[i + 5] * v[i + 7]) - v[i + 1] * (v[i + 3] * v[i + 8] - v[i + 5] * v[i + 6]) + v[i + 2] * (v[i + 3] * v[i + 7] - v[i + 4] * v[i + 6]); return s / 6; }
   // Umlaufsinn nach außen, Ecke auf den Nullpunkt -> { v, dim, vol }
@@ -915,7 +848,8 @@
         const f = finish(mapV(m.v, (x, y, z) => [x, -z, y])), oe = openEdges(f.v);
         if (oe) warn.push(T('Das Netz ist nicht geschlossen') + ' (' + oe + ' ' + T('offene Kanten') + ') — ' + T('Haubenlinie und Sicke prüfen.'));
         if (c.seg.on) warn.push(T('Das Urmodell der Haube wird nicht in Druckstücke geteilt.'));
-        items.push({ name: 'haube_urmodell', v: m.v, ft: m.ft, out: f.v, dim: f.dim, vol: f.vol });
+        const sp = canUrSpec(S.api.canopy, c);
+        items.push({ name: 'haube_urmodell', v: m.v, ft: m.ft, out: f.v, dim: f.dim, vol: f.vol, step: { canur: { th: sp.th, dLo: sp.dLo, dHi: sp.dHi } } });
       } else if (c.part === 'can' && c.canTarget === 'shell') {
         items.push(...shellItems(S, c, warn, seg));
         for (const it of items) { const oe = openEdges(it.out); if (oe) warn.push(it.name + ': ' + oe + ' ' + T('offene Kanten')); }
@@ -946,7 +880,8 @@
         }
         res.list.forEach((m, k) => {
           const f = finish(mapV(m.v, neg ? (x, u, h) => [x, u, -h] : (x, u, h) => [x, -u, h]));
-          items.push({ name: 'haube_' + (neg ? 'negativ' : 'tiefziehklotz') + tn(k, res.list.length), v: mapV(m.v, (x, u, h) => [x + seg(k), h + src.yB, u]), ft: m.ft, out: f.v, dim: f.dim, vol: f.vol });
+          items.push({ name: 'haube_' + (neg ? 'negativ' : 'tiefziehklotz') + tn(k, res.list.length), v: mapV(m.v, (x, u, h) => [x + seg(k), h + src.yB, u]), ft: m.ft, out: f.v, dim: f.dim, vol: f.vol,
+            step: { geo: m.geo, su: neg ? 1 : -1, sh: neg ? -1 : 1, rods: !!(c.rodsCan.on && rods.length) } });
         });
         if (src.under) warn.push(T('Die Haubenlinie liegt stellenweise unter der breitesten Stelle des Rumpfs — dort wird die Form senkrecht weitergeführt (sonst Hinterschnitt).'));
       } else if (c.target === 'ur') {
@@ -966,7 +901,8 @@
             rods.push({ A: ch.P.map(q => [a + seg(k), pa[0] + q[0], pa[1] + q[1]]), B: ch.P.map(q => [b + seg(k), pb[0] + q[0], pb[1] + q[1]]) });
           }
           const f = finish(mapV(v, (x, y, z) => [x, -z, y]));
-          items.push({ name: 'rumpf_urmodell' + tn(k, bd.length - 1), v: mapV(v, (x, y, z) => [x + seg(k), y, z]), ft: ftv || new Uint8Array(v.length / 9), out: f.v, dim: f.dim, vol: f.vol });
+          items.push({ name: 'rumpf_urmodell' + tn(k, bd.length - 1), v: mapV(v, (x, y, z) => [x + seg(k), y, z]), ft: ftv || new Uint8Array(v.length / 9), out: f.v, dim: f.dim, vol: f.vol,
+            step: { ur: true, xs, cols: colsX, rods: chans.length > 0 } });
         }
         if (c.rods.on && chans.length && bd.length < 3) warn.push(T('Fädelstäbe: ohne Teilung in Druckstücke gibt es keine Trennflächen, an denen die Kanäle offen sind.'));
       } else {
@@ -994,7 +930,8 @@
             for (let i = 0; i < m.v.length; i += 3) { if (m.v[i] < xa) xa = m.v[i]; if (m.v[i] > xb) xb = m.v[i]; if (m.v[i + 1] < ua) ua = m.v[i + 1]; if (m.v[i + 1] > ub) ub = m.v[i + 1]; }
             const pp = [[xa, ua], [xb, ua], [xb, ub], [xa, ub]].map(q => { const w = map(q[0], q[1], 0); w[0] += seg(k); return w; });
             items.push({ name: (neg ? 'rumpfform_negativ_' : 'rumpf_halbschale_') + (rotOn ? (R ? 'haelfte_a' : 'haelfte_b') : (R ? 'rechts' : 'links')) + tn(k, res.list.length),
-              v: mapV(m.v, (x, u, h) => { const w = map(x, u, h); w[0] += seg(k); return w; }), ft: m.ft, out: f.v, dim: f.dim, vol: f.vol, pp });
+              v: mapV(m.v, (x, u, h) => { const w = map(x, u, h); w[0] += seg(k); return w; }), ft: m.ft, out: f.v, dim: f.dim, vol: f.vol, pp,
+              step: { geo: m.geo, su, sh, feat: !!(ft || edge) } });
           });
         }
         if (part) warn.push(T('Trennebene: an') + ' ' + part + ' ' + T('Schnitten liegt die breiteste Stelle nicht in der Trennebene — die Form wird dort senkrecht weitergeführt (Hinterschnitt am Bauteil).'));
@@ -1022,7 +959,222 @@
     }
     return buf;
   }
-  function base() { return ((state.projectName || 'rumpf').replace(/[^\w\-]+/g, '_')) || 'rumpf'; }
+  function base() { return (((state.projectName || 'rumpf').replace(/[^\w\-]+/g, '_')) || 'rumpf') + ((cfg().from || 'rpro') === 'rpro' ? (window.RumpfPro && RumpfPro.canopyTypes ? RumpfPro.canopyTypes.file() : '') : ''); }
+  /* ---------- STEP (schlanke Freiformfläche, stepexport.js) ------------------------------------------
+   * Formen (Rumpf, Haube): je Querschnitt (Spalte) ein geschlossener Ring = Oberseite (Rand, Huckel/Blutrinne,
+   * Kavität) + Rückseite (zwei Punkte auf der Rückenebene). Ring: X = u, Y = h, Z = x. Zwei Spalten an
+   * derselben Stelle (senkrechte Stirnwand an Nase/Heck) rücken um STEP_DZ auseinander — ein Ringstapel
+   * braucht steigendes z; die Wand steht dann um 0,005 mm schräg. Ecken des Querschnitts werden erkannt
+   * (Flansch, Wände, Rücken = Ebenen), Passlöcher (senkrecht zur Trennebene) als echte Bohrungen.
+   * Urmodell: Halbspant + Spiegelhälfte, Nähte oben/unten (wie „Rumpf als STEP…" im Reiter Rumpf). */
+  const STEP_DZ = 0.005;
+  function stepRingsOf(it) {
+    const st = it.step; if (!st) return null;
+    const rings = [];
+    if (st.ur) {
+      st.xs.forEach((x, b) => {
+        const col = st.cols[b], K = col.length, pts = [];
+        for (let a = 0; a < K; a++) pts.push({ x: -col[a][1], y: col[a][0] });
+        for (let a = K - 2; a >= 1; a--) pts.push({ x: col[a][1], y: col[a][0] });
+        rings.push({ z: x, pts });
+      });
+    } else {
+      const g = st.geo, mir = st.su * st.sh < 0 ? -1 : 1;
+      g.xs.forEach((x, c) => {
+        const col = g.cols[c], pts = col.map(q => ({ x: mir * q[0], y: q[1] }));
+        pts.push({ x: mir * col[col.length - 1][0], y: g.zb }, { x: mir * col[0][0], y: g.zb });
+        rings.push({ z: x, pts });
+      });
+    }
+    /* Zwischenpunkte, die in JEDEM Querschnitt auf der Strecke zwischen ihren Nachbarn liegen (Bandkante des
+     * Formenrands bei senkrechter Trennebene): weglassen — ohne sie ist der Flansch eine Strecke. Als Kante
+     * gäbe es an der breitesten Stelle (Kavitätsrand fast auf der Bandkante) einen haarfeinen Streifen,
+     * dessen Randkurven sich innerhalb der Toleranz kreuzen; als Bogenpunkt liegen die Punkte sehr ungleich
+     * (25 mm, dann Zehntel) und die Ausgleichskurve schwingt über. */
+    const SE = App.stepExport, dedup = R => (SE && SE._test && SE._test.dedupColumns ? SE._test.dedupColumns(R, 1e-4) : R);
+    if (!st.ur && rings.length) {
+      // erst doppelte Punkte (z. B. Rücken auf Höhe 0 = Randpunkte) weg, dann nur ECHTE Zwischenpunkte:
+      // P liegt in jedem Querschnitt auf der Strecke vom zuletzt behaltenen Punkt A zum nächsten B
+      const R0 = dedup(rings), M = R0[0].pts.length;
+      const on = (A, P, B) => { const ux = B.x - A.x, uy = B.y - A.y, l = Math.hypot(ux, uy); if (!(l > 1e-9)) return false; return Math.abs(ux * (P.y - A.y) - uy * (P.x - A.x)) / l < 1e-7 && (P.x - A.x) * ux + (P.y - A.y) * uy > -1e-9 && (B.x - P.x) * ux + (B.y - P.y) * uy > -1e-9; };
+      const keep = [0];
+      for (let i = 1; i < M - 1; i++) { const a = keep[keep.length - 1]; if (!R0.every(r => on(r.pts[a], r.pts[i], r.pts[i + 1]))) keep.push(i); }
+      keep.push(M - 1);
+      R0.forEach((r, k) => { rings[k].pts = keep.map(i => r.pts[i]); });
+    }
+    // gleiche Lage zweimal: gleiche Form -> einen weglassen, sonst auseinanderrücken (Stirnwand)
+    const same = (A, B) => A.pts.every((p, i) => Math.hypot(p.x - B.pts[i].x, p.y - B.pts[i].y) < 1e-6);
+    const out = [], ramps = [];
+    for (const r of rings) {
+      const L = out[out.length - 1];
+      if (L && r.z - L.z < STEP_DZ) { if (same(L, r)) continue; r.z = L.z + STEP_DZ; ramps.push([L.z, r.z]); }
+      out.push(r);
+    }
+    // doppelte Punkte (in allen Querschnitten gleich) entfernen — die Eckenliste unten zählt danach
+    const dd = dedup(out);
+    dd.ruledZ = ramps;
+    return dd;
+  }
+  /* Ecken des Formquerschnitts: jede Stelle, die in IRGENDEINEM Querschnitt um ≥ 20° abknickt (Huckel und
+   * Blutrinne laufen an Nase/Heck rund um die Kavität, dort sind ihre Kanten weich; die Haubenwand trifft die
+   * Haube nur an manchen Stellen im Winkel). Eine Flächenkante an einer weichen Stelle schadet nicht, eine
+   * fehlende Ecke zwingt die glatte Fläche um einen Knick. Gefaltete Wand (Umkehr ~180°, Rand 0) -> Fehler. */
+  function stepCorners(rings) {
+    const M = rings[0].pts.length, out = [], cs20 = Math.cos(20 * Math.PI / 180);
+    for (let i = 0; i < M; i++) {
+      let sharp = false, fold = 0;
+      for (const r of rings) {
+        const a = r.pts[(i - 1 + M) % M], b = r.pts[i], c = r.pts[(i + 1) % M];
+        const ux = b.x - a.x, uy = b.y - a.y, vx = c.x - b.x, vy = c.y - b.y, lu = Math.hypot(ux, uy), lv = Math.hypot(vx, vy);
+        if (lu < 1e-6 || lv < 1e-6) continue;
+        const cs = (ux * vx + uy * vy) / (lu * lv);
+        if (cs < cs20) sharp = true;
+        if (cs < -0.999) fold++;
+      }
+      if (fold) throw new Error(T('Die Form hat am Rand keine Wandstärke (Formenrand 0) – für STEP einen Formenrand > 0 einstellen.'));
+      // Punkte, die überall in der Trennebene liegen (Bandkante des Formenrands mit den Passlöchern): Kante,
+      // sonst liegen die Punkte des Bogens sehr ungleich (25 mm Band, dann wenige mm bis zur Kavität) und die
+      // Ausgleichskurve schwingt über
+      if (sharp || rings.every(r => Math.abs(r.pts[i].y) < 1e-9)) out.push(i);
+    }
+    return out;
+  }
+  /* Urmodell der Haube: Querschnitte quer zur Haubenlinie aus dem Rumpf (exakte Haut), eine Hälfte gefittet und
+   * gespiegelt; Lage wie im STL (Modell (x, y, z) -> (x, −z, y), Ecke auf den Nullpunkt). */
+  function canUrStepOf(it, tol) {
+    const SE = App.stepExport, ca = srcApi() && srcApi().canopy;
+    if (!SE.pinchToStepLean || !ca || !ca.urStepRings) throw new Error(T('Für dieses Bauteil gibt es noch keinen STEP-Export – bitte als STL speichern.'));
+    const R = ca.urStepRings(it.step.canur);
+    if (R.err) throw new Error(R.err);
+    const M = [[1, 0, 0], [0, 0, -1], [0, 1, 0]], v = it.v, mn = [Infinity, Infinity, Infinity];
+    for (let i = 0; i < v.length; i += 3) { const q = [v[i], -v[i + 2], v[i + 1]]; for (let k = 0; k < 3; k++) if (q[k] < mn[k]) mn[k] = q[k]; }
+    const info = {}, txt = SE.pinchToStepLean(R.rings, { corners: R.corners, tol, info, xform: { M, o: mn.map(c => -c) }, name: base() + '_' + it.name });
+    return { txt, info };
+  }
+  /* Haubenform als Schale: Querschnitte in den Teilfugen-Ebenen (an den Enden gekippt), je Ring Innenseite (Rand links über
+   * den Rücken bis Rand rechts), Randstreifen, Außenseite zurück, Randstreifen -> vier Flächen, Endflächen eben.
+   * Deckel: Außenkörper zwischen zwei parallelen Ebenen, Ring = Außenbogen + Sehne am Rand. Daten gleich in den Koordinaten
+   * der STL-Datei (Stück zyklisch vertauscht, damit die Querschnittsrichtung die dritte Achse ist). */
+  const SH_STEP_M = 64;
+  /* Feines Gitter aus der exakten Rumpfhaut (das Rumpfgitter hat nur alle ~6 mm eine Spalte: schräge Teilfugen-Ebenen
+   * schneiden dessen Facetten, die Querschnitte knicken dann alle paar Millimeter). Spalten alle 0,5 mm, je Halbspant
+   * 241 Punkte nach Bogenlänge; Innen-/Außenseite wie im STL per offsetGrid. */
+  let fineShell = null;
+  function shellGrids(S, F, wall, ins) {
+    const key = [F.A[0], F.A[1], F.d[0], F.d[1], F.L, wall, ins, S.x0, S.x1].join('|');
+    if (fineShell && fineShell.key === key && fineShell.api === S.api) return fineShell;
+    const half = S.api.bodyHalfFine || S.api.bodyHalf, KF = 241, DX = 0.5;
+    const ends = [F.A[0], F.A[0] + F.d[0] * F.L], xa = Math.max(S.x0, Math.min(...ends) - 80), xb = Math.min(S.x1, Math.max(...ends) + 80);
+    const nb = Math.max(2, Math.ceil((xb - xa) / DX)), G = [];
+    for (let a = 0; a < KF; a++) G.push(new Array(nb + 1));
+    for (let b = 0; b <= nb; b++) {
+      const x = xa + (xb - xa) * b / nb, P = half(x), A = [0];
+      for (let k = 1; k < P.length; k++) A.push(A[k - 1] + Math.hypot(P[k][0] - P[k - 1][0], P[k][1] - P[k - 1][1]));
+      const L = A[A.length - 1]; let j = 0;
+      for (let a = 0; a < KF; a++) {
+        const sx = L * a / (KF - 1); while (j < P.length - 2 && A[j + 1] < sx) j++;
+        const t = clamp((sx - A[j]) / ((A[j + 1] - A[j]) || 1), 0, 1);
+        G[a][b] = [x, P[j][0] + (P[j + 1][0] - P[j][0]) * t, Math.max(0, P[j][1] + (P[j + 1][1] - P[j][1]) * t)];
+      }
+    }
+    fineShell = { key, api: S.api, Gi: ins > 0 ? offsetGrid(G, -ins) : G, Go: offsetGrid(G, wall - ins) };
+    return fineShell;
+  }
+  function shellStepOf(it, tol) {
+    const SE = App.stepExport, st = it.step, info = {}, bad = T('Die Form liegt nicht ganz am Rumpf: Rand oder Enden in der Seitenansicht versetzen (der Rand muss den Rumpf überall schneiden).');
+    const rings = [], HM = SH_STEP_M; let corners, M, o;
+    if (st.shell) {
+      const { S, F, wall, ins, s0, s1, mn } = st.shell, { Gi, Go } = shellGrids(S, F, wall, ins), n = Math.max(8, Math.ceil((s1 - s0) / 2));
+      const q = P => { const a = P[0] - F.A[0], b = P[1] - F.A[1]; return { x: -P[2], y: a * F.n[0] + b * F.n[1], z: a * F.d[0] + b * F.d[1] }; };   // [seitlich, Höhe, längs]
+      for (let i = 0; i <= n; i++) {
+        const sx = s0 + (s1 - s0) * i / n, pl = F.at(sx), a = shellRing(Gi, pl, F, HM), b = shellRing(Go, pl, F, HM);
+        if (!a || !b) throw new Error(bad);
+        rings.push({ z: sx, pts: a.map(q).concat(b.slice().reverse().map(q)) });
+      }
+      corners = [0, 2 * HM, 2 * HM + 1, 4 * HM + 1]; M = [[0, 0, 1], [1, 0, 0], [0, 1, 0]]; o = mn.map(c => -c);
+    } else {
+      const { S, F, wall, ins, s, deg, t, dir, mn } = st.lid, { Go } = shellGrids(S, F, wall, ins), pa = F.plane(s, deg), n = Math.max(3, Math.ceil(t / 0.5));
+      for (let k = 0; k <= n; k++) {
+        const h = t * k / n, pl = { O: [pa.O[0] + pa.m[0] * h * dir, pa.O[1] + pa.m[1] * h * dir], m: pa.m, e: pa.e }, a = shellRing(Go, pl, F, HM);
+        if (!a) throw new Error(T('Deckel passt nicht: Die Deckelebene liegt außerhalb des Rumpfs.'));
+        rings.push({ z: h, pts: a.map(P => { const u = P[0] - pa.O[0], w = P[1] - pa.O[1]; return { x: u * pa.e[0] + w * pa.e[1], y: -P[2], z: dir * (u * pa.m[0] + w * pa.m[1]) }; }) });
+      }
+      corners = [0, 2 * HM]; M = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]; o = mn.map(c => -c);
+    }
+    const txt = SE.ringsToStepLean(rings, { corners, tol, noMirror: true, vByZ: true, info, xform: { M, o }, name: base() + '_' + it.name });
+    return { txt, info };
+  }
+  function stepOf(it, tol) {
+    if (it.step && it.step.canur) return canUrStepOf(it, tol);
+    if (it.step && (it.step.shell || it.step.lid)) return shellStepOf(it, tol);
+    const SE = App.stepExport, st = it.step, rings = stepRingsOf(it);
+    if (!rings || rings.length < 2) throw new Error(T('Kein Volumenkörper ableitbar (leeres oder entartetes Modell).'));
+    // Ring (X, Y, Z) -> Datei wie im STL: Form (x, su·u, sh·h), Urmodell (x, −seitlich, hoch); Ecke auf den Nullpunkt
+    let M, holes = null, corners;
+    if (st.ur) { M = [[0, 0, 1], [1, 0, 0], [0, 1, 0]]; corners = [0, st.cols[0].length - 1]; }
+    else {
+      const mir = st.su * st.sh < 0 ? -1 : 1;
+      M = [[0, 0, 1], [mir * st.su, 0, 0], [0, st.sh, 0]]; corners = stepCorners(rings);
+      const hl = st.geo.holes || [];
+      if (hl.length) holes = { list: hl.map(h => ({ x: mir * h.u, z: h.x })), r: hl[0].r };
+    }
+    const mn = [Infinity, Infinity, Infinity];
+    for (const r of rings) for (const p of r.pts) { const q = [p.x, p.y, r.z]; for (let i = 0; i < 3; i++) { const w = M[i][0] * q[0] + M[i][1] * q[1] + M[i][2] * q[2]; if (w < mn[i]) mn[i] = w; } }
+    const info = {}, opt = { corners, tol, noMirror: true, vByZ: true, info, xform: { M, o: mn.map(c => -c) }, name: base() + '_' + it.name };
+    if (holes) opt.holes = holes;
+    if (rings.ruledZ && rings.ruledZ.length) opt.ruledZ = rings.ruledZ;
+    const txt = SE.ringsToStepLean(rings, opt);
+    info.holesReq = holes ? holes.list.length : 0;
+    return { txt, info };
+  }
+  function stepNote(it, r, tol) {
+    const i = r.info, mm = x => (x < 0.01 ? x.toFixed(4) : x.toFixed(3)) + ' mm';
+    let n = it.name + ': ' + T('STEP schlanke Freiformfläche:') + ' ' + i.K + ' × ' + i.Mv + ' ' + T('Kontrollpunkte') + ', ' + T('max. Abweichung') + ' ' + mm(i.dev) + ', ' + (r.txt.length / 1048576).toFixed(2) + ' MB';
+    if (i.holesReq) n += ', ' + T('Passlöcher') + ' ' + (i.holes || 0) + '/' + i.holesReq;
+    if (i.dev > 5 * tol) n += ' · ' + T('Hinweis: Die Fläche glättet scharfe Stellen (Sprungstellen, Ecken) – dort weicht sie stärker ab.');
+    if (i.rev > 0) n += ' · ' + T('Hinweis: Das Kontrollnetz läuft an') + ' ' + i.rev + ' ' + T('Stellen zurück – strenge CAD-Kerne (z. B. SolidCraft) könnten die Datei ablehnen.');
+    if (it.step.rods) n += ' · ' + T('Fädelstab-Kanäle sind im STEP nicht enthalten (im STL schon).');
+    return n;
+  }
+  // Kabinenhaube für das Original und jeden Haubentyp ausgeben: STL gesammelt, STEP nacheinander
+  const kvList = () => ((cfg().from || 'rpro') === 'rpro' && window.RumpfPro && RumpfPro.canopyTypes ? RumpfPro.canopyTypes.list() : []);
+  async function exportAllTypes(kind) {
+    const W = RumpfPro.canopyTypes.with, list = [];
+    if (App.demoSaveBlocked && App.demoSaveBlocked('svStl')) return;
+    for (const [id, name] of kvList()) {
+      if (kind === 'step') { if ((await W(id, exportStep)) === null) break; continue; }
+      const n = W(id, () => { const r = build(), L = r && r.items || []; for (const it of L) list.push({ name: base() + '_' + it.name + '.stl', v: it.out }); return L.length; });
+      if (!n) { render(); alert(T('Keine Form.') + ' ' + T('Haubentyp') + ': ' + name); return; }
+    }
+    render(); if (kind === 'step') return;
+    if (App.stlSaveMany) await App.stlSaveMany(list, 'svStl', { name: base() + '_haubentypen' });
+    else list.forEach((it, i) => setTimeout(() => App.anchorDownload(it.name, toBinarySTL(it.v), 'model/stl'), 300 * i));
+  }
+  async function exportStep() {
+    const SE = App.stepExport; if (!SE || !SE.ringsToStepLean) { alert(T('STEP-Export ist in dieser Ausgabe nicht enthalten.')); return; }
+    const r = build(); if (!r || !r.items || !r.items.length) { alert(T('Keine Form.')); return; }
+    if (App.demoSaveBlocked && App.demoSaveBlocked('svStl')) return;
+    /* Noch ohne STEP (nur STL): Huckel/Blutrinne bzw. Formenrand „folgt der Kontur" (laufen an Nase und Heck im
+     * Bogen um die Kavität — Querschnitte längs x schneiden sie schräg, die Kanten wandern), Form ohne
+     * Kabinenhaube (Durchbruch), Leitwerksrohr. */
+    const why = it => !it.step ? 'none' : it.step.feat ? 'feat' : (it.step.geo && it.step.geo.drop) ? 'drop' : '';
+    const list = r.items.filter(it => !why(it)), w = r.items.map(why).find(x => x);
+    const msg = { feat: T('Mit Huckel/Blutrinne oder Formenrand „folgt der Kontur" gibt es noch keinen STEP-Export – bitte als STL speichern.'),
+      drop: T('Ohne Kabinenhaube (Durchbruch) gibt es noch keinen STEP-Export – bitte als STL speichern.'),
+      none: T('Für dieses Bauteil gibt es noch keinen STEP-Export – bitte als STL speichern.') };
+    if (!list.length) { alert(msg[w]); return; }
+    if (w) alert(msg[w]);
+    const tol = 0.02;
+    for (const it of list) {
+      let s;
+      try { s = App.withBusy ? await App.withBusy(T('STEP-Volumenkörper wird erzeugt …'), () => stepOf(it, tol)) : stepOf(it, tol); }
+      catch (e) { console.error(e); alert(T('STEP-Export fehlgeschlagen:') + ' ' + it.name + ': ' + (e && e.message ? e.message : e)); return; }
+      const note = stepNote(it, s, tol);
+      const res = await App.download(base() + '_' + it.name + '.step', s.txt, 'application/step', 'svStl', { note });
+      if (res === null) return null;   // in der Vorschau abgebrochen -> auch die übrigen Teile nicht
+      if (App.toast) App.toast(note);
+    }
+  }
   async function exportStl() {
     const r = build(); if (!r || !r.items || !r.items.length) { alert(T('Keine Form.')); return; }
     if (App.demoSaveBlocked && App.demoSaveBlocked('svStl')) return;
@@ -1569,6 +1721,7 @@
         boolRow(g0.body, 'oben und unten tauschen', () => !!q.flipUp, v => { q.flipUp = v; RB(); });
       }
     }
+    if ((c.from || 'rpro') === 'rpro' && window.RumpfPro && RumpfPro.canopyTypes) RumpfPro.canopyTypes.row(g0.body, RB);
     if (!source()) { hint(g0.body, c.from === 'stl' ? 'Kein STL-Modell geladen.' : c.from === 'mesh' ? 'Kein Körper gewählt — Körper im Reiter „3D-Bearbeitung“ laden und hier ankreuzen.' : 'Kein Rumpf vorhanden.'); side.appendChild(g0.g); buildCutPanel(); return; }
     const canReal = hasCanopy(), can = canReal || c.from === 'stl' || c.from === 'mesh', boom = c.from === 'rpro' || !c.from ? hasBoom() : false;   // ohne Haubenlinie gibt es nur die Schalenform
     if (!canReal && can) c.canTarget = 'shell';
@@ -1746,11 +1899,13 @@
     hint(g3.body, 'Die STL-Dateien liegen druckfertig: Formfläche nach oben, Rückseite bzw. Platte auf Z = 0, Ecke im Nullpunkt.');
     const bb = document.createElement('div'); bb.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px;margin-top:4px';
     bb.appendChild(mkMini(T('STL speichern…'), exportStl));
+    bb.appendChild(mkMini(T('STEP speichern…'), exportStep));
+    if (c.part === 'can' && kvList().length) { bb.appendChild(mkMini(T('Alle Haubentypen als STL…'), () => exportAllTypes('stl'))); bb.appendChild(mkMini(T('Alle Haubentypen als STEP…'), () => exportAllTypes('step'))); }
     g3.body.appendChild(bb);
     side.appendChild(g3.g);
     }
   }
 
   Object.assign(App, { rprofSidebar });
-  window.RproForm = { show, render, resize, build, exportStl, _test: { featureEdges, shellFrame, shellItems, canUr, sectionSegs, chainSegs, sliceX, rodChannels, rodCut, ringAt, blockMesh, pieces, annulus, fusSrc, canSrc, source, openEdges, volume, finish, cfg } };
+  window.RproForm = { show, render, resize, build, exportStl, exportStep, _test: { stepOf, canUrStepOf, shellStepOf, shellGrids, shellPiece, shellLid, canUrSpec, stepRingsOf, featureEdges, shellFrame, shellItems, canUr, sectionSegs, chainSegs, sliceX, rodChannels, rodCut, ringAt, blockMesh, pieces, annulus, fusSrc, canSrc, source, openEdges, volume, finish, cfg } };
 })();

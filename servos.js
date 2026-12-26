@@ -16,6 +16,7 @@
   const T = s => (window.I18N ? window.I18N.t(s) : s);
   let side = null, boxes = [], win = null, cv = null, list = null, posPct = [], cards = [], openParts = {};
   let rxPeak = [], monEl = null, statEl = null, rxWasOn = false, rxRaf = 0;   // Sender live (nur Sitzung)
+  const RH = () => window.Ruderhebel || null;   // Ruderhörner als Platte (ruderhebel.js)
   const isOpen = () => !!win && state.activeTab === 'servo';
 
   // ---------- Flächenservos ----------
@@ -132,7 +133,7 @@
     const tq = sv.tq != null ? +sv.tq : srvDims(sv).tq || 0;
     if (tq > 0 && need * 2 > tq) warn.push(T('Servomoment knapp: nötig mit Faktor 2') + ' ' + f1(need * 2) + ' kg·cm');
     if (Math.abs(ratio) < 1e-3) warn.push(T('Keine Übersetzung: Hebel und Horn bewegen das Ruder hier nicht.'));
-    return { rg, cross, S, T0, hole, base, H, rot, rod, pts, ptsX, ratio, up, down, need, tq, dead: a.dead || b.dead, Ru };
+    return { rg, cross, hornUp, S, T0, hole, base, H, rot, rod, pts, ptsX, ratio, up, down, need, tq, dead: a.dead || b.dead, Ru };
   }
   // Ruderausschlag zu einem Servowinkel (aus der Tabelle); am Totpunkt bleibt es bei der letzten möglichen Stellung
   function lkRudder(L, d) {
@@ -167,7 +168,22 @@
         const ch = document.createElement('div'); ch.innerHTML = lkChart(K); box.appendChild(ch);
       }
       R.warn.forEach(w => line(w, '#ffb454'));
+      if (RH() && RH().isOn(L[i])) RH().report(R.lk ? RH().design(G, cfg(), L[i], R) : null, line);
     });
+  }
+  // Ruderhebel-Platten für den Export: eines Servos (i) oder aller
+  function hornList(i) {
+    const G = geo(), c = cfg(), out = []; if (!G || !RH()) return out;
+    srvList(c).forEach((sv, k) => { if ((i == null || i === k) && RH().isOn(sv)) { const D = RH().design(G, c, sv, srvCalc(G, c, sv)); if (D && !D.fail) out.push({ i: k, D }); } });
+    return out;
+  }
+  // Eigene Hebelmaße: Hornhöhe und Hornlage so setzen, dass der Fuß an der Gegenschale anliegt
+  function hornSeat(sv) {
+    const G = geo(), c = cfg(), R = srvCalc(G, c, sv), D = R.lk && RH().design(G, c, sv, R, true);
+    const sec = D && D.hole && section(G, D.hole[0], clamp(R.arm.z0, 0, G.L));
+    if (!sec) { if (App.toast) App.toast(D && D.fail ? D.fail : T('Ruderhorn liegt außerhalb des Profils.')); return; }
+    const r = v => Math.round(v * 100) / 100;
+    sv.hornA = 0; sv.hornX = r(D.hole[0] - R.lk.Ru.xh); sv.hornH = r(R.lk.hornUp ? D.hole[1] - sec.top : sec.bot - D.hole[1]); refresh(true);
   }
 
   // ---------- Seitenleiste ----------
@@ -223,6 +239,7 @@
         numRow(pH, 'Hornhöhe über Ruder (mm)', () => sv.hornH != null ? sv.hornH : 10, v => { sv.hornH = Math.max(0, v); upd(); }, GB);
         numRow(pH, 'Horn hinter Scharnierlinie (mm)', () => sv.hornX || 0, v => { sv.hornX = v; upd(); }, Object.assign({}, GB, { min: -100 }));
         numRow(pH, 'Hornwinkel (°, 0 = senkrecht, + = nach hinten)', () => sv.hornA || 0, v => { sv.hornA = clamp(v, -80, 80); upd(); }, Object.assign({}, NR, { step: 5, min: -80, max: 80 }));
+        if (RH()) RH().menu(part('hp', 'Ruderhebel (Platte)', !!(sv.hp && sv.hp.on)), sv, { c, NR, upd, rebuild: () => refresh(true), get: () => RH().design(G, c, sv, srvCalc(G, c, sv)), seat: () => hornSeat(sv) });
       }
       // Sender live: welcher Kanal stellt dieses Servo, und wie das Servo µs in Grad umsetzt
       if (RX()) {
@@ -401,11 +418,12 @@
           window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up);
         });
         c0.addEventListener('dblclick', () => { card.view = null; drawCard(card); });
+        if (RH() && RH().isOn(sv)) card.hornCv = RH().card(row, () => hornList(i), () => hornList());
         cards.push(card);
       }
     });
   }
-  function drawCards() { if (isOpen()) cards.forEach(drawCard); }
+  function drawCards() { if (isOpen()) cards.forEach(k => { drawCard(k); if (k.hornCv) { const q = hornList(k.i)[0]; RH().sketch(k.hornCv, q && q.D); } }); }
   function drawCard(card) {
     const G = geo(), c = cfg(), sv = srvList(c)[card.i]; if (!G || !sv) return;
     // Sender live: Kanal stellt das Servo; Ergebnis zwischenspeichern, weil bis zu 60-mal je Sekunde gezeichnet wird
@@ -448,6 +466,7 @@
     if (TA) { seg(TA.p, TA.q, '#ff4d4d', 2); const u = P(TA.q), tx = T('Trimmung') + ' ' + (TA.tr > 0 ? '+' : '') + f1(TA.tr) + '°'; g.fillStyle = '#ff4d4d'; g.fillText(tx, clamp(u[0] - g.measureText(tx).width - 6, 2, w), clamp(u[1], 12, h - 4)); }
     if (K) {
       const tip = K.rot(K.T0, K.S, st.d), ho = K.rot(K.hole, K.H, st.ph), ba = K.rot(K.base, K.H, st.ph);
+      if (RH() && RH().isOn(sv)) RH().overlay(g, P, K, RH().design(G, c, sv, R), st.ph);
       seg(K.S, tip, '#ffffff', 2.5); seg(ba, ho, '#ffd27a', 3); seg(tip, ho, '#7ee0a0', 1.6); dot(K.H);
       // Maße an den Teilen; wirksame Hornlänge = Scharnier bis Hornloch
       const nw = (p, txt, col2, dy) => { const u = P(p), tw = g.measureText(txt).width; g.fillStyle = col2; g.fillText(txt, clamp(u[0] - tw / 2, 2, Math.max(2, w - tw - 2)), clamp(u[1] + dy, 12, h - 4)); };
@@ -542,6 +561,7 @@
       const sc = section(G, K.Ru.xh, z);
       add('SCHARNIER', 3, cross(K.H, 1.5).concat(sc ? [open([[K.Ru.xh, sc.top], [K.Ru.xh, sc.bot]])] : []));
       add('RUDERHORN', 30, [open([K.base, K.hole])]);
+      if (RH() && RH().isOn(sv)) { const D = RH().design(G, c, sv, R); if (D && !D.fail) add('RUDERHEBEL', 2, [shut(D.o.out.map(D.W))].concat(D.o.holes.map(h => { const P = []; for (let k = 0; k < 48; k++) P.push(D.W([h.c[0] + h.d / 2 * Math.cos(k * Math.PI / 24), h.c[1] + h.d / 2 * Math.sin(k * Math.PI / 24)])); return shut(P); }))); }
       add('GESTAENGE', 1, [open([K.T0, K.hole])]);
       // Endlagen nur auf Wunsch: Hebel, Gestänge, Horn und das Ruder in seiner Stellung
       if (sv.cadEnd) {
@@ -666,5 +686,5 @@
     if (isOpen()) refresh(true);
   }
   App.servoSidebar = servoSidebar;
-  window.Servos = { show, refresh, wiringHelp, _test: { cutDxf, srvCalc, lkRudder, srvRange, srvStick, srvStickZero, SERVOS, srvList, rxDeg, wiringSvg, peaks: () => rxPeak, cards: () => cards } };
+  window.Servos = { show, refresh, wiringHelp, _test: { hornList, hornSeat, cutDxf, srvCalc, lkRudder, srvRange, srvStick, srvStickZero, SERVOS, srvList, rxDeg, wiringSvg, peaks: () => rxPeak, cards: () => cards } };
 })();

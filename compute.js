@@ -584,7 +584,8 @@
    * / sp.kerfBasis, sofern gesetzt und ≠ 'global') überschrieben werden. */
   // Länge eines offenen Linienzugs (Anfahr-Schlitz).
   function polyLen(p) { let s = 0; for (let i = 1; i < (p || []).length; i++) s += Math.hypot(p[i].x - p[i-1].x, p[i].y - p[i-1].y); return s; }
-  function sparKerfHalf(sp, cut, grPoly, gtPoly, leadR, leadT) {
+  // inPath: Holm liegt sicher in der Schnittbahn (Negativkern), nie als eigener Schnitt.
+  function sparKerfHalf(sp, cut, grPoly, gtPoly, leadR, leadT, inPath) {
     const km = (sp && sp.kerfMode && sp.kerfMode !== 'global') ? sp.kerfMode : (state.cfg.sparKerfMode || 'none');
     if (km === 'none') return { root: 0, tip: 0 };
     const sign = km === 'out' ? -1 : 1;
@@ -602,6 +603,21 @@
       const rP = polyPerim(grPoly) + 2 * polyLen(leadR), tP = polyPerim(gtPoly) + 2 * polyLen(leadT);
       kr = kerfForSpeed(id, cmd, cmd);
       kt = kerfForSpeed(id, cmd * (rP > 1e-6 ? tP / rP : 1), cmd);
+      // Eigener Holmschnitt (nach dem Profil/der Oberseite, nur Holme): dort hält die
+      // SCHNELLERE Rippe den Vorschub (gcodegen emitSeq). Ist der Weg außen länger, läuft
+      // also die Wurzel langsamer. Anfahrt und Tasche sind getrennt abgetastet: für die
+      // Taschenwand zählt nur der Umfang, nicht der Anfahr-Schlitz. Maßgeblich ist der wirklich gefahrene, um den Abbrand
+      // versetzte Weg; er hängt selbst vom Abbrand ab -> gedämpft einpendeln.
+      const rU = polyPerim(grPoly), tU = polyPerim(gtPoly);
+      if (!inPath && tU > rU + 1e-6 && (state.cfg.sparOnly || App.sparModeOf(sp) !== 'during')) {
+        const way = (poly, k) => Math.min(polyPerim(poly), k ? polyPerim(App.offsetInward(poly, sign * k / 2)) : Infinity);
+        kt = kerfForSpeed(id, cmd, cmd);
+        const wT = sign > 0 ? way(gtPoly, kt) : tU;
+        for (let i = 0; i < 25; i++) {
+          const wR = sign > 0 ? way(grPoly, kr) : rU;
+          kr += (kerfForSpeed(id, cmd * Math.min(1, wT > 1e-6 ? wR / wT : 1), cmd) - kr) * 0.5;
+        }
+      }
     } else {
       const ck = cutKerf(cut.root.chord, cut.tip.chord);
       kr = ck.root; kt = ck.tip;

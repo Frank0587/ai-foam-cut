@@ -36,6 +36,8 @@
     'rf',
     // Holmauslegung (holm.js)
     'holm',
+    // Strak-Automatik (strakauto.js)
+    'sauto',
     // Steghöhen (stegh.js)
     'stegH',
     // Laminierplan (laminat.js)

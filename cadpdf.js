@@ -292,11 +292,12 @@
     const r = makePages(name); if (r.err) return r;
     return { text: buildPdf(r.pages, name), P: r.P, pages: r.pages.length };
   }
-  function exportPdf() {
+  // seen = schon in der Druckvorschau angesehen → ohne zweite Vorschau (exportpreview.js)
+  function exportPdf(seen) {
     if (window.DEMO && DEMO.blocked && DEMO.blocked()) return;
     const r = makePdf(T('CAD-Zeichnung'));
     if (r.err) { App.cadFlash(r.err); return; }
-    App.exportViaPicker('cad-zeichnung.pdf', r.text, 'application/pdf', 'save');
+    App.exportViaPicker('cad-zeichnung.pdf', r.text, 'application/pdf', 'save', { previewed: seen === true });
     App.cadFlash(T('PDF: ') + r.P.n + ' ' + T('Blatt') + ' ' + SHEETS[cfg().sheet][0] + (r.pages > r.P.n ? ' + ' + T('Übersicht') : ''));
   }
 
@@ -486,7 +487,7 @@
     q('.pp-x').onclick = q('.pp-close').onclick = () => pvClose();
     q('.pp-prev').onclick = () => pvGo(pv.cur - 1); q('.pp-next').onclick = () => pvGo(pv.cur + 1);
     q('.pp-prev').title = T('Vorheriges Blatt (←)'); q('.pp-next').title = T('Nächstes Blatt (→)');
-    const sv = q('.pp-save'); sv.onclick = () => { pvClose(); exportPdf(); }; if (window.DEMO && DEMO.btn) DEMO.btn(sv);
+    const sv = q('.pp-save'); sv.onclick = () => { pvClose(); exportPdf(true); }; if (window.DEMO && DEMO.btn) DEMO.btn(sv);
     bd.addEventListener('mousedown', e => { if (e.target === bd) pvClose(); });
     window.addEventListener('keydown', e => {
       if (!bd.classList.contains('open')) return;
@@ -603,5 +604,5 @@
     if (pv.changed && App.buildSidebar) App.buildSidebar();   // geänderte Werte auch in der Seitenleiste zeigen
   }
 
-  window.CadPdf = { sidebar, drawTiles, exportPdf, preview, _test: { cfg, content, plan, makePdf, makePages, paintPage, SHEETS } };
+  window.CadPdf = { sidebar, drawTiles, exportPdf, preview, paintPage, _test: { cfg, content, plan, makePdf, makePages, paintPage, SHEETS } };
 })();

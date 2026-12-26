@@ -398,21 +398,32 @@
     // Der Draht steht nach der Oberseite an der Nase (L[iLE]/R[iLE]). Ablauf OHNE
     // Null-Umweg: hoch über den Block → direkt zur Holmposition (opt.noseSpar fährt
     // „inline": nur Anfahrt→Tasche→Sicherheitshöhe je Holm) → direkt zurück zur Nase →
+    // Ohne Nasenverlängerung stünde der Draht in der Pause direkt am Profil (Einbrand):
+    // opt.noseClear = Turmversatz, um den er vorher waagrecht nach vorne freifährt; auch
+    // hoch, zurück und wieder hinunter geht es dann an dieser Stelle vor der Nase.
     // EINE Pause → runter auf die Nase, die Unterseite schließt sich an. Bei Draht-
     // heizung wird die Pause mit M5/M3 umschlossen (kein Durchbrennen auf der Stelle).
     function injectNoseSpar() {
       const heat = opt.wireHeat, s = opt.wireS != null ? opt.wireS : (heat != null ? (+heat).toFixed(0) : null);
+      const nc = opt.noseClear, sh = (q, d) => (nc ? { x: q.x + d.dx, y: q.y + d.dy } : q);
+      const wL = sh(L[iLE], nc && nc.l), wR = sh(R[iLE], nc && nc.r);
+      const atNose = (l, r, cm) => em(`G1 ${ax.x}${fx(l.x)} ${ax.y}${fy(l.y)} ${ax.u}${fx(r.x)} ${ax.v}${fy(r.y)} F${capF(feed).toFixed(0)} ; ${cm}`);
+      if (nc) atNose(wL, wR, T('waagrecht vor die Nase, weg vom Profil (Schnittvorschub)'));
       // Pause am Nasenüberstand: Oberseite fertig, BEVOR es hoch zum Holmschnitt geht
       // (Draht steht auf der Nase). Bei Drahtheizung M5/M3 um die Pause.
       if (heat != null) em('M5 ; Draht AUS für die Pause');
       em('M0 ; ' + T('AUTO-PAUSE: Oberseite fertig. Im Reiter „Schneiden" auf „Fortsetzen" drücken (Holmschnitt)'));
       if (heat != null) em('M3 S' + s + ' ; Draht EIN (nach Fortsetzen)');
-      em(`G1 ${ax.x}${fx(L[iLE].x)} ${ax.y}${f(safeY)} ${ax.u}${fx(R[iLE].x)} ${ax.v}${f(safeY)} F${capF(feed).toFixed(0)} ; hoch über den Block (Oberseite fertig, Schnittvorschub — Draht kann noch im Schaumrest stehen)`);
+      em(`G1 ${ax.x}${fx(wL.x)} ${ax.y}${f(safeY)} ${ax.u}${fx(wR.x)} ${ax.v}${f(safeY)} F${capF(feed).toFixed(0)} ; hoch über den Block (Oberseite fertig, Schnittvorschub — Draht kann noch im Schaumrest stehen)`);
       (opt.noseSpar || []).forEach(l => em(l));   // direkt zur Holmposition, Tasche(n), zurück auf Sicherheitshöhe
-      em(`G1 ${ax.x}${fx(L[iLE].x)} ${ax.y}${f(safeY)} ${ax.u}${fx(R[iLE].x)} ${ax.v}${f(safeY)} F${maxMove.toFixed(0)} ; direkt nach vorne zur Nase (kein Null-Umweg)`);
+      em(`G1 ${ax.x}${fx(wL.x)} ${ax.y}${f(safeY)} ${ax.u}${fx(wR.x)} ${ax.v}${f(safeY)} F${maxMove.toFixed(0)} ; direkt nach vorne zur Nase (kein Null-Umweg)`);
       if (heat != null) em('M5 ; Draht AUS für die Pause');
       em('M0 ; ' + T('AUTO-PAUSE: Oberseite + Holm fertig. Im Reiter „Schneiden" auf „Fortsetzen" drücken (Unterseite)'));
       if (heat != null) em('M3 S' + s + ' ; Draht EIN (nach Fortsetzen)');
+      if (nc) {
+        atNose(wL, wR, T('vor der Nase hinunter auf Nasenhöhe'));
+        atNose(L[iLE], R[iLE], T('waagrecht zurück zur Nase, Unterseite beginnt'));
+      } else
       em(`G1 ${ax.x}${fx(L[iLE].x)} ${ax.y}${fy(L[iLE].y)} ${ax.u}${fx(R[iLE].x)} ${ax.v}${fy(R[iLE].y)} F${feed.toFixed(0)} ; runter auf die Nase — Unterseite beginnt`);
     }
     // Rückkehr aus Sicherheitshöhe zum Maschinennullpunkt — MAX.

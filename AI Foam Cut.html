@@ -201,6 +201,18 @@
   #settingsModal .tm-empty{margin:2px 0 2px 26px}
   .tab-more-list button{text-align:left}{font-size:12px;color:var(--accent);font-weight:600;white-space:nowrap;margin-right:2px}
   header #btnMatDb.active{background:var(--accent);color:#04121f;border-color:var(--accent)}
+  /* ---- Kopfleiste der Aero-Reiter (flugdaten.js) ---- */
+  #aeroBar{flex:0 0 auto;border-bottom:1px solid var(--line);background:var(--panel);padding:6px 10px;font-size:12px;max-height:55%;overflow:auto}
+  #aeroBar .ab-row{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center} #aeroBar .ab-row+.ab-row{margin-top:6px}
+  #aeroBar .ab-seg{display:flex;flex-wrap:wrap;gap:3px}
+  #aeroBar button{font-size:12px;padding:4px 10px} #aeroBar button.on{background:var(--accent);color:#04121f;border-color:var(--accent);font-weight:600}
+  #aeroBar .ab-sub button{padding:4px 8px} #aeroBar .ab-ext{opacity:.6}
+  #aeroBar .ab-f{display:flex;gap:6px;align-items:center;color:var(--muted);white-space:nowrap} #aeroBar .ab-x{margin-left:auto;cursor:pointer}
+  #aeroBar input[type=text],#aeroBar select{background:var(--field,#0c0f13);color:var(--txt);border:1px solid var(--line);border-radius:5px} #aeroBar input[type=text]{text-align:right;font-family:var(--mono);font-size:12px;padding:3px 5px} #aeroBar select{font-size:12px;padding:3px 5px;width:auto}
+  #aeroBar input[type=checkbox]{width:15px;height:15px;margin:0;accent-color:var(--accent)}
+  #aeroBar .ab-st{margin-top:6px} #aeroBar .ab-st table{border-collapse:collapse} #aeroBar .ab-st th{font-weight:500;color:var(--muted);text-align:right;padding:2px 9px} #aeroBar .ab-st td{text-align:right;padding:2px 9px}
+  #aeroBar .ab-st th:first-child,#aeroBar .ab-st td:first-child{text-align:left} #aeroBar .ab-st input[type=text]{width:52px}
+  body.aero-simple .x-only,.in-bar{display:none !important}
   #views{position:relative;flex:1 1 auto;min-height:0}
   canvas{width:100%;height:100%;display:block}
   .view{position:absolute;inset:0;display:none}
@@ -591,7 +603,44 @@
   .fdb-name{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .fdb-meta{font-family:var(--mono);font-size:10px;color:var(--muted);margin-top:1px}
   .fdb-chips{display:flex;flex-wrap:wrap;gap:3px;margin-top:2px}
-  .fdb-chip{font-size:9.5px;padding:0 5px;border-radius:8px;background:rgba(74,163,255,.18);color:var(--txt)}
+  .fdb-chip{font-size:9.5px;padding:0 6px;border-radius:8px;background:rgba(74,163,255,.18);color:var(--txt)}
+  .fdb-chip b{display:none;margin-left:4px;cursor:pointer;font-size:11px;line-height:1}
+  .fdb-row:hover .fdb-chip b{display:inline}
+  .fdb-chip b:hover{color:var(--bad)}
+  .fdb-row{user-select:none}
+  .fdb-gl{display:flex;flex-direction:column;gap:2px}
+  .fdb-g{position:relative;display:flex;align-items:center;gap:9px;min-height:32px;padding:4px 8px;border-radius:7px;cursor:pointer;user-select:none;font-size:13px}
+  .fdb-g:hover{background:var(--panel2)}
+  .fdb-g.on{background:rgba(74,163,255,.16);font-weight:600}
+  .fdb-g:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+  .fdb-gdot{width:10px;height:10px;border-radius:50%;flex:none}
+  .fdb-gdot.sys{border:1.5px solid var(--muted)}
+  .fdb-gname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .fdb-gcnt{font-size:11.5px;font-weight:400;color:var(--muted);font-variant-numeric:tabular-nums}
+  .fdb-gmore{order:3;border:0;background:none;color:var(--muted);padding:0 5px;font-size:16px;line-height:20px}
+  .fdb-g:hover .fdb-gmore,.fdb-gmore:focus-visible{color:var(--txt)}
+  .fdb-gsep{height:1px;background:var(--line);margin:5px 4px}
+  .fdb-g.new{color:var(--muted);border:1px dashed var(--line);margin-top:4px}
+  .fdb-g.new:hover{color:var(--txt);border-color:var(--accent)}
+  .fdb-gedit{width:100%;font:inherit;background:var(--field,#0c0f13);color:var(--txt);border:1px solid var(--accent);border-radius:5px;padding:3px 6px}
+  body.fdb-dragging,body.fdb-dragging *{cursor:grabbing!important}
+  .fdb-g.drop{background:rgba(74,163,255,.28);box-shadow:inset 0 0 0 2px var(--accent)}
+  .fdb-g.before::before,.fdb-g.after::before{content:"";position:absolute;left:4px;right:4px;height:2px;background:var(--accent);top:-2px}
+  .fdb-g.after::before{top:auto;bottom:-2px}
+  .recent-menu.fdb-ghost{z-index:200;min-width:0;display:block;pointer-events:none;padding:5px 11px;font-size:12px;font-weight:600;color:var(--txt);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.95}
+  .recent-menu.fdb-ghost.ok{border-color:var(--accent)}
+  .recent-menu.fdb-menu{min-width:210px;max-height:80vh;overflow:auto}
+  .fdb-mi{display:flex;align-items:center;gap:9px;width:100%;flex:none;border:0;background:none;text-align:left;padding:6px 9px;font-size:12.5px;color:var(--txt)}
+  .fdb-mi:hover,.fdb-mi:focus-visible{background:var(--panel2)}
+  .fdb-mi.bad{color:var(--bad)}
+  .fdb-mck{margin-left:auto}
+  .fdb-sw{display:flex;gap:6px;padding:6px 9px}
+  .fdb-sw button{width:18px;height:18px;padding:0;border-radius:50%;border:2px solid transparent}
+  .fdb-sw button.on{border-color:var(--txt)}
+  .fdb-bar{border-top:1px solid var(--line);background:var(--panel2);padding:3px 10px}
+  .fdb-barl{display:flex;align-items:center;gap:8px;font-size:12px;min-height:32px}
+  .fdb-barl span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .fdb-barl button{font-size:11.5px;padding:3px 9px;background:var(--panel)}
   .fdb-right{display:grid;grid-template-rows:minmax(220px,45%) 1fr;min-height:0}
   .fdb-cmp{position:relative;border-bottom:1px solid var(--line);min-height:0}
   .fdb-cmp canvas{position:absolute;inset:0;width:100%;height:100%;cursor:grab}
@@ -609,9 +658,9 @@
   .fdb-field input[type=text]{flex:1}
   .fdb-field .u{font-family:var(--mono);font-size:10px;color:var(--muted);width:20px}
   .fdb-hint{font-size:11px;color:var(--muted);line-height:1.5;margin:4px 0}
-  .fdb-groups{display:flex;flex-wrap:wrap;gap:4px 12px;margin-bottom:6px}
-  .fdb-groups label{font-size:12px;display:flex;align-items:center;gap:3px}
-  .fdb-groups input{accent-color:var(--accent);margin:0}
+  .fdb-groups{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px}
+  .fdb-tog{font-size:11.5px;padding:3px 10px;border-radius:12px;color:var(--muted)}
+  .fdb-tog.on,.fdb-tog.part{color:var(--txt)}
   .fdb-btns{display:flex;gap:5px;flex-wrap:wrap;margin:4px 0}
   .fdb-btns select{flex:1;min-width:120px}
   .fdb-tablewrap{overflow:auto;padding:10px 12px 40px}
@@ -830,6 +879,7 @@
           <span id="gInfo" class="hint" style="align-self:center"></span>
         </div>
       </div>
+
 
 
 
@@ -1165,6 +1215,7 @@
             <button id="rproSideV" title="Seitenansicht: Ober-/Unterkante (Umriss-Splines), Spantlagen, breiteste Stelle der Ei-Spanten">➡ Seitenansicht</button>
             <button id="rproTopV" title="Draufsicht: halbe Breite (Umriss-Spline) und Spantlagen">⬇ Draufsicht</button>
             <button id="rproSecV" title="Spantansicht: Spant anklicken = auswählen, Querschnittsform des gewählten Spants bearbeiten (Pfeiltasten = voriger/nächster Spant)">◯ Spant</button>
+            <button id="rproSplitV" title="Geteilte Ansicht: Seitenansicht, Draufsicht, Spantansicht und 3D gleichzeitig — Änderungen in einer Ansicht sind sofort in den anderen zu sehen. Trennbalken ziehen = Größe ändern, Doppelklick = zurücksetzen. Klick in ein Feld macht es aktiv.">⊞ 4 Ansichten</button>
             <button id="rproCutV" title="Schnittansicht: Ebene senkrecht zu X, Y oder Z, in 3D aufgeschnitten oder als 2D-Schnitt (Bedienfeld links unten, Pfeiltasten verschieben die Ebene)">✂ Schnitt</button>
             <button id="rproUndo" title="Rückgängig (Strg+Z)">↶</button>
             <button id="rproRedo" title="Wiederholen (Strg+Y)">↷</button>
@@ -1277,6 +1328,7 @@
           <canvas id="cTfst" style="position:absolute;inset:0;width:100%;height:100%"></canvas>
           <div class="simlegend" id="tfstMeasPanel" style="left:auto;right:130px;top:10px;bottom:auto;width:300px;max-width:300px;pointer-events:auto;z-index:4;display:none"></div>
           <div class="simbar" style="position:absolute;left:0;right:0;bottom:0;z-index:4">
+            <button id="tfstAll" title="Alle Druckteile in richtiger Stückzahl: Stützen für Tragfläche und Leitwerk, Fuß- und Grundplatten und Bohrschablone. Als 3MF eine einzige Datei.">💾 Alles</button>
             <button id="tfstStl" title="Alle Stützen flach liegend (mit Fußplatten) als STL bzw. 3MF speichern (mit Vorschau)">💾 Stützen STL</button>
             <button id="tfstJig" title="Bohrschablone als STL bzw. 3MF speichern (mit Vorschau)">💾 Bohrschablone STL</button>
             <button id="tfstDxf" title="Alle Umrisse als DXF zum Lasern oder Fräsen">📐 DXF</button>
@@ -1870,7 +1922,7 @@
   </div>
   <div class="body"><canvas id="cSeg3d"></canvas></div>
 </div>
-<script src="i18n.js?v=20261213cd0a"></script>
+<script src="i18n.js?v=20261227oss1"></script>
 <script src="theme.js?v=20261017c"></script>
 <script src="safety.js?v=20261022tr2"></script>
 <script src="airfoil.js?v=20261010despike"></script>
@@ -1884,7 +1936,7 @@
 <script src="pc2.js?v=20261025strak2"></script>
 <script src="dxf.js?v=20261004gerade2"></script>
 <script src="hotwire.js?v=20261112dbox"></script>
-<script src="hotwire_gcode.js?v=20261127ktv6"></script>
+<script src="hotwire_gcode.js?v=20261226nose1"></script>
 <script src="sweeprot.js?v=20261126swmin"></script>
 <script src="earcut.js?v=20261004gerade2"></script>
 <script src="grbl.js?v=20261129frcon"></script>
@@ -1896,28 +1948,31 @@
 <script src="model3d.js?v=20261031ecken2"></script>
 <script src="model3d_gcode.js?v=20261025wn"></script>
 <script src="core.js?v=20261126swmin"></script>
-<script src="cad.js?v=20261114nrib2"></script>
-<script src="cadpdf.js?v=20261023pv2"></script>
-<script src="gcode.js?v=20261127ktv6"></script>
-<script src="spars.js?v=20261114xhk"></script>
+<script src="cad.js?v=20261224bgrot2"></script>
+<script src="cadpdf.js?v=20261224exp1"></script>
+<script src="gcode.js?v=20261224exp1"></script>
+<script src="spars.js?v=20261226kerf2"></script>
 <script src="ribs.js?v=20261128rib3mf"></script>
 <script src="dxfshapes.js?v=20261112t2"></script>
 <script src="wingimport.js?v=20261010xflm"></script>
-<script src="filesys.js?v=20261213f2"></script>
-<script src="stlpreview.js?v=20261128tpl3mf"></script>
+<script src="filesys.js?v=20261226e"></script>
+<script src="stlpreview.js?v=20261225druck6"></script>
+<script src="steppreview.js?v=20261224dst2"></script>
+<script src="dxfpreview.js?v=20261224dxf1"></script>
+<script src="exportpreview.js?v=20261224exp2"></script>
 <script src="wingexport.js?v=20261004gerade2"></script>
 <script src="gmfc.js?v=20261101rumpf1"></script>
-<script src="render.js?v=20261126ktv5"></script>
+<script src="render.js?v=20261226run1"></script>
 <script src="measure2d.js?v=20261011dat"></script>
-<script src="sidebar.js?v=20261213f1"></script>
+<script src="sidebar.js?v=20261226kerf3"></script>
 <script src="pathpreview.js?v=20261126ktv2"></script>
-<script src="gcodegen.js?v=20261126ktv5"></script>
+<script src="gcodegen.js?v=20261226nose1"></script>
 <script src="cutpanel.js?v=20261107tbl"></script>
 <script src="stege.js?v=20261121nloop"></script>
 <script src="kernteile.js?v=20261025wn"></script>
 <script src="kernteilung.js?v=20261127ktv6"></script>
-<script src="negholme.js?v=20261112t2"></script>
-<script src="nasenleiste.js?v=20261114nrib2"></script>
+<script src="negholme.js?v=20261226kerf1"></script>
+<script src="nasenleiste.js?v=20261226run1"></script>
 <script src="neglatte.js?v=20261107a"></script>
 <script src="negsweeprot.js?v=20261126swmin"></script>
 <script src="neg3d.js?v=20261105n3d1"></script>
@@ -1929,27 +1984,29 @@
 <script src="stuetzrippen.js?v=20261128range2"></script>
 <script src="wurzelrippe.js?v=20261119wrip6"></script>
 <script src="jetiexbus.js?v=20261122exb1"></script>
-<script src="servos.js?v=20261122exb1"></script>
+<script src="ruderhebel.js?v=20261223rh3"></script>
+<script src="servos.js?v=20261223rh1"></script>
 <script src="pc2wing.js?v=20261010tol"></script>
-<script src="stepexport.js?v=20261010prof"></script>
-<script src="formenbau.js?v=20261122droop5"></script>
+<script src="stepexport.js?v=20261222exp1"></script>
+<script src="formenbau.js?v=20261225druck6"></script>
+<script src="formdruck.js?v=20261225druck6"></script>
 <script src="verbinder.js?v=20261123stkv1"></script>
 <script src="ballastbox.js?v=20261127bart10"></script>
 <script src="servorahmen.js?v=20261126srvr3"></script>
 <script src="stlbody.js?v=20261101rumpf1"></script>
 <script src="rpbase.js?v=20261206col1"></script>
-<script src="rumpfpro.js?v=20261212avl1"></script>
+<script src="rumpfpro.js?v=20261224dst2"></script>
 <script src="rproAntrieb.js?v=20261209scale1"></script>
-<script src="rproDruck.js?v=20261209scale1"></script>
-<script src="rproSpanten.js?v=20261209scale1"></script>
-<script src="rproSchnitte.js?v=20261209scale1"></script>
-<script src="rproForm.js?v=20261101rumpf1"></script>
+<script src="rproDruck.js?v=20261224dst2"></script>
+<script src="rproSpanten.js?v=20261224kv1"></script>
+<script src="rproSchnitte.js?v=20261224kv1"></script>
+<script src="rproForm.js?v=20261224kv1"></script>
 <script src="occad_lib.js?v=20261019oc1"></script>
 <script src="occad_wasm.js?v=20261019oc1"></script>
-<script src="meshocc.js?v=20261206gap1"></script>
+<script src="meshocc.js?v=20261224dst2"></script>
 <script src="meshedit.js?v=20261209sm19"></script>
 <script src="meshsection.js?v=20261101rumpf1"></script>
-<script src="cockpit.js?v=20261101rumpf1"></script>
+<script src="cockpit.js?v=20261224kv1"></script>
 <script src="fraese.js?v=20261129frcon"></script>
 <script src="schrift_fonts.js?v=20261004gerade2"></script>
 <script src="schrift.js?v=20261004gerade2"></script>
@@ -1960,29 +2017,31 @@
 <script src="decals_lib.js?v=20261004gerade2"></script>
 <script src="decals_design.js?v=20261004gerade2"></script>
 <script src="decals.js?v=20261105flz1"></script>
-<script src="flugzeug.js?v=20261105fsim1"></script>
+<script src="flugzeug.js?v=20261224kv1"></script>
 <script src="fsim_ls4.js?v=20261126fg2"></script>
 <script src="fsim_ask21.js?v=20261126fg2"></script>
 <script src="fsim_ka6.js?v=20261126fg2"></script>
 <script src="fsim_arcus.js?v=20261126fg2"></script>
 <script src="fsim_dg300.js?v=20261126fg2"></script>
 <script src="flugsim.js?v=20261126fsim29"></script>
-<script src="staender.js?v=20261205tfst29"></script>
+<script src="staender.js?v=20261227oss1"></script>
+<script src="staender_vl.js?v=20261224vl5"></script>
+<script src="flugdaten.js?v=20261226sr1"></script>
 <script src="neuralfoil_data.js?v=20261004gerade2"></script>
 <script src="neuralfoil.js?v=20261212kl"></script>
-<script src="profpolare.js?v=20261012re"></script>
-<script src="foilpolar.js?v=20261212kl"></script>
+<script src="profpolare.js?v=20261226e"></script>
+<script src="foilpolar.js?v=20261224exp1"></script>
 <script src="kfm.js?v=20261008align"></script>
-<script src="foildb.js?v=20261101a"></script>
-<script src="compute.js?v=20261126ktv2"></script>
-<script src="wings.js?v=20261213id1"></script>
+<script src="foildb.js?v=20261226e"></script>
+<script src="compute.js?v=20261226kerf3"></script>
+<script src="wings.js?v=20261226e"></script>
 <script src="overview_bg.js?v=20261004gerade2"></script>
 <script src="overview.js?v=20261023mf"></script>
 <script src="ptedit.js?v=20261011dat"></script>
 <script src="profedit.js?v=20261110name"></script>
-<script src="tabmenu.js?v=20261127tm2"></script>
-<script src="undo.js?v=20261213f1"></script>
-<script src="app.js?v=20261212avl1"></script>
+<script src="tabmenu.js?v=20261226e"></script>
+<script src="undo.js?v=20261226e"></script>
+<script src="app.js?v=20261226e"></script>
 </body>
 </html>
 

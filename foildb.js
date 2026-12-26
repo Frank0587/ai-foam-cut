@@ -41,7 +41,7 @@
   // profiles: {id, name, pts:[[x,y]…], key, file, src, added, groups:[gid…], note}
   // keepTE (optional): Stufen-/Plattenprofil — die dicke Endleiste gehört zur Form und
   //   wird beim Einsetzen nicht geschlossen (closeLoadedTE in profedit.js achtet darauf).
-  // groups:   {id, name}
+  // groups:   {id, name, color}   Reihenfolge = Reihenfolge in Liste und Aufklappmenüs
   let db = { v: 1, autoAdd: true, profiles: [], groups: [] };
   let fileOk = false;        // Endpunkt (Datei neben der exe) erreichbar
   let loadDone = false;
@@ -69,7 +69,7 @@
     if (!d || typeof d !== 'object') return out;
     if (d.autoAdd === false) out.autoAdd = false;
     (Array.isArray(d.groups) ? d.groups : []).forEach(g => {
-      if (g && g.id && g.name != null) out.groups.push({ id: String(g.id), name: String(g.name) });
+      if (g && g.id && g.name != null) out.groups.push({ id: String(g.id), name: String(g.name), color: /^#[0-9a-f]{6}$/i.test(g.color) ? g.color : COLORS[out.groups.length % COLORS.length] });
     });
     const gids = new Set(out.groups.map(g => g.id));
     (Array.isArray(d.profiles) ? d.profiles : []).forEach(p => {
@@ -190,12 +190,22 @@
     U.cmp.delete(id); if (U.sel === id) U.sel = null;
     save();
   }
+  // Neue Gruppe: die bisher am seltensten benutzte Farbe.
+  function freeColor() {
+    const n = c => db.groups.filter(g => g.color === c).length;
+    return COLORS.reduce((a, c) => (n(c) < n(a) ? c : a), COLORS[0]);
+  }
   function addGroup(name) {
     name = String(name || '').trim(); if (!name) return null;
     const ex = db.groups.find(g => g.name === name); if (ex) return ex.id;
-    const g = { id: uid('g'), name }; db.groups.push(g); save(); return g.id;
+    const g = { id: uid('g'), name, color: freeColor() }; db.groups.push(g); save(); return g.id;
   }
-  function renameGroup(gid, name) { const g = db.groups.find(x => x.id === gid); if (g && String(name).trim()) { g.name = String(name).trim(); save(); } }
+  function renameGroup(gid, name) {
+    const g = db.groups.find(x => x.id === gid); name = String(name || '').trim();
+    if (!g || !name || name === g.name) return;
+    if (db.groups.some(x => x !== g && x.name === name)) { toast(T('Eine Gruppe mit diesem Namen gibt es schon.')); return; }
+    g.name = name; save();
+  }
   function removeGroup(gid) {
     db.groups = db.groups.filter(g => g.id !== gid);
     db.profiles.forEach(p => { p.groups = p.groups.filter(g => g !== gid); });
@@ -297,6 +307,7 @@
   const cmpColor = id => { const arr = [...U.cmp]; const i = arr.indexOf(id); return i < 0 ? null : COLORS[i % COLORS.length]; };
 
   function drawList() {
+    drawGroups(); drawBar();
     const box = $('fdbList'); if (!box) return;
     const arr = visible();
     const cnt = $('fdbCount'); if (cnt) cnt.textContent = arr.length + ' / ' + db.profiles.length;
@@ -304,10 +315,14 @@
       box.innerHTML = '<div class="fdb-hint">' + T('Noch keine Profile. Alles, was du im Programm lädst (.dat/.bez, DXF/SVG-Kontur, XFLR5-Projekt), landet automatisch hier — oder über „Profile importieren…" in der Seitenleiste.') + '</div>';
       return;
     }
-    if (!arr.length) { box.innerHTML = '<div class="fdb-hint">' + T('Kein Profil passt zu Suche/Gruppe.') + '</div>'; return; }
+    if (!arr.length) {
+      const empty = !U.filter.trim() && groupOf(U.group);
+      box.innerHTML = '<div class="fdb-hint">' + T(empty ? 'Diese Gruppe ist noch leer. Unter „Alle Profile“ Profile anfassen und links auf die Gruppe ziehen.' : 'Kein Profil passt zu Suche/Gruppe.') + '</div>'; return;
+    }
     box.innerHTML = arr.map(p => {
       const m = metrics(p), col = cmpColor(p.id);
-      const gs = p.groups.map(g => '<span class="fdb-chip">' + esc(groupName(g)) + '</span>').join('');
+      const gs = db.groups.filter(g => p.groups.indexOf(g.id) >= 0).map(g => '<span class="fdb-chip" style="background:' + g.color + '38">' + esc(g.name) +
+        '<b data-ungrp="' + esc(g.id) + '" title="' + T('Aus dieser Gruppe nehmen') + '">×</b></span>').join('');
       return '<div class="fdb-row' + (U.sel === p.id ? ' sel' : '') + '" data-id="' + p.id + '">' +
         '<input type="checkbox" data-cmp="' + p.id + '"' + (col ? ' checked' : '') + ' title="' + T('Vergleichen') + '">' +
         thumb(p, 60, 24, col) +
@@ -316,11 +331,19 @@
         (gs ? '<div class="fdb-chips">' + gs + '</div>' : '') + '</div></div>';
     }).join('');
     box.querySelectorAll('.fdb-row').forEach(r => r.addEventListener('click', e => {
-      if (e.target && e.target.dataset && e.target.dataset.cmp) return;
+      const d = (e.target && e.target.dataset) || {};
+      if (d.cmp) return;
+      if (d.ungrp) { regroup([get(r.dataset.id)], d.ungrp, false); return; }
+      if (e.shiftKey || e.ctrlKey || e.metaKey) { mark(r.dataset.id, e.shiftKey); return; }
+      U.anchor = r.dataset.id;
       select(r.dataset.id);
     }));
+    box.querySelectorAll('.fdb-row').forEach(r => {
+      r.addEventListener('pointerdown', e => { if (!e.target.closest('input,[data-ungrp]')) dragStart(e, { recs: () => dragRecs(r.dataset.id) }); });
+      r.addEventListener('contextmenu', e => { e.preventDefault(); groupMenu(e.clientX, e.clientY, dragRecs(r.dataset.id)); });
+    });
     box.querySelectorAll('[data-cmp]').forEach(c => c.addEventListener('change', e => {
-      const id = e.target.dataset.cmp;
+      const id = e.target.dataset.cmp; U.anchor = id;
       if (e.target.checked) U.cmp.add(id); else U.cmp.delete(id);
       drawList(); drawCanvas(); drawDetail();   // Gruppen-Block gilt für alle angehakten
     }));
@@ -330,6 +353,254 @@
     U.sel = id; U.edit = null; U.kfm = null;
     drawList(); drawCanvas(); drawDetail();
   }
+
+  // ---- Gruppenliste (Seitenleiste) mit Ziehen und Ablegen ---------------------
+  // Zeigerereignisse statt HTML5-Drag: eigenes Mitlaufbild, Esc bricht ab, gleiches
+  // Verhalten in Browser und Electron. Angehakt = ausgewählt; gezogen werden alle
+  // sichtbaren angehakten Profile, wenn das angefasste dazugehört, sonst nur dieses.
+  const groupOf = gid => db.groups.find(g => g.id === gid) || null;
+  const mkEl = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
+  let D = null, noClick = false, undoState = null, undoTimer = null, menuEl = null;
+
+  function dragRecs(id) {
+    const m = U.cmp.has(id) ? visible().filter(p => U.cmp.has(p.id)) : [];
+    return m.length ? m : [get(id)].filter(Boolean);
+  }
+  function mark(id, range) {
+    const ids = visible().map(p => p.id), a = ids.indexOf(U.anchor), b = ids.indexOf(id);
+    if (range && a >= 0) for (let i = Math.min(a, b); i <= Math.max(a, b); i++) U.cmp.add(ids[i]);
+    else { if (U.cmp.has(id)) U.cmp.delete(id); else U.cmp.add(id); U.anchor = id; }
+    drawList(); drawCanvas(); drawDetail();
+  }
+  function showGroup(gid) { U.group = gid; const g = $('fdbGroup'); if (g) g.value = gid; const l = $('fdbList'); if (l) l.scrollTop = 0; drawList(); }
+
+  // Jede Gruppenänderung läuft hier durch: Stand merken, ändern, alles nachziehen.
+  function change(msg, fn) {
+    const before = { groups: db.groups.map(g => Object.assign({}, g)), mem: new Map(db.profiles.map(p => [p.id, p.groups.slice()])) };
+    fn();
+    undoState = { before, msg }; clearTimeout(undoTimer);
+    undoTimer = setTimeout(() => { undoState = null; drawBar(); }, 12000);
+    groupsChanged(); drawDetail();
+  }
+  function undoGroups() {
+    if (!undoState) return;
+    const { groups: gs, mem } = undoState.before, ok = new Set(gs.map(g => g.id));
+    db.groups = gs;
+    db.profiles.forEach(p => { p.groups = (mem.get(p.id) || p.groups).filter(g => ok.has(g)); });
+    undoState = null; clearTimeout(undoTimer); save(); groupsChanged(); drawDetail();
+  }
+  const nProf = recs => (recs.length === 1 ? '„' + recs[0].name + '“' : recs.length + ' ' + T('Profile'));
+  // gid = Gruppe (oder Name mit create); on = zuordnen/entfernen; from = dabei aus dieser Gruppe nehmen
+  function regroup(recs, gid, on, o) {
+    o = o || {}; recs = recs.filter(Boolean); if (!recs.length) return;
+    if (gid === 'none') {
+      if (recs.some(p => p.groups.length)) change(nProf(recs) + ' → ' + T('Ohne Gruppe'), () => { recs.forEach(p => { p.groups = []; }); save(); });
+      return;
+    }
+    const from = o.from && o.from !== gid && groupOf(o.from) ? o.from : null;
+    if (!o.create && !from && recs.every(p => (p.groups.indexOf(gid) >= 0) === !!on)) { if (on) toast(T('Liegt schon in dieser Gruppe.')); return; }
+    const nm = o.create ? String(gid).trim() : groupName(gid);
+    change(nProf(recs) + (on ? ' → ' : ' ✕ ') + nm, () => {
+      const id = o.create ? addGroup(nm) : gid;
+      assignGroup(recs, id, on); if (from) assignGroup(recs, from, false);
+    });
+  }
+
+  function drawGroups(host) {
+    const box = host || $('fdbGroupList'); if (!box || box.querySelector('input:focus')) return;
+    box.textContent = '';
+    const row = (gid, name, n, color) => {
+      const r = mkEl('div', 'fdb-g' + (U.group === gid ? ' on' : '')); r.dataset.gid = gid; r.tabIndex = 0; r.setAttribute('role', 'button');
+      const dot = mkEl('span', 'fdb-gdot'); if (color) dot.style.background = color; else dot.classList.add('sys');
+      r.appendChild(dot); r.appendChild(mkEl('span', 'fdb-gname', name)); r.appendChild(mkEl('span', 'fdb-gcnt', String(n)));
+      r.onclick = () => { if (U.group !== gid) showGroup(gid); };
+      r.onkeydown = e => { if (e.target !== r) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showGroup(gid); } };
+      box.appendChild(r); return r;
+    };
+    row('all', T('Alle Profile'), db.profiles.length);
+    row('none', T('Ohne Gruppe'), db.profiles.filter(p => !p.groups.length).length).title = T('Hierher ziehen: aus allen Gruppen nehmen');
+    box.appendChild(mkEl('div', 'fdb-gsep'));
+    db.groups.forEach(g => {
+      const r = row(g.id, g.name, db.profiles.filter(p => p.groups.indexOf(g.id) >= 0).length, g.color);
+      r.title = g.name;
+      const m = mkEl('button', 'fdb-gmore', '⋯'); m.type = 'button'; m.title = T('Umbenennen, Farbe, Löschen');
+      m.onclick = e => { e.stopPropagation(); const q = m.getBoundingClientRect(); editMenu(q.left, q.bottom + 4, g.id); };
+      r.appendChild(m);
+      r.ondblclick = e => { if (!e.target.closest('button,input')) startRename(g.id); };
+      r.oncontextmenu = e => { if (e.target.closest('input')) return; e.preventDefault(); editMenu(e.clientX, e.clientY, g.id); };
+      r.addEventListener('pointerdown', e => { if (!e.target.closest('button,input')) dragStart(e, { gid: g.id }); });
+      r.addEventListener('keydown', e => {
+        if (e.target !== r) return;
+        if (e.key === 'F2') { e.preventDefault(); startRename(g.id); }
+        if (e.key === 'Delete') { e.preventDefault(); deleteGroup(g.id); }
+      });
+    });
+    const add = mkEl('div', 'fdb-g new', '+ ' + T('Neue Gruppe')); add.dataset.gid = 'new'; add.tabIndex = 0; add.setAttribute('role', 'button');
+    add.title = T('Klicken oder Profile hierher ziehen');
+    add.onclick = () => nameNew([]);
+    add.onkeydown = e => { if (e.target === add && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); nameNew([]); } };
+    box.appendChild(add);
+  }
+  const gRow = gid => { const b = $('fdbGroupList'); return b ? [...b.children].find(r => r.dataset.gid === gid) : null; };
+  // Eingabefeld in einer Zeile der Gruppenliste; Enter/Verlassen übernimmt, Esc bricht ab.
+  function inlineInput(host, val, ph, done) {
+    host.textContent = ''; const i = document.createElement('input'); i.type = 'text'; i.value = val; i.placeholder = ph; i.className = 'fdb-gedit';
+    let over = false;
+    const end = ok => { if (over) return; over = true; const v = i.value.trim(); i.remove(); done(ok && v ? v : null); };
+    i.onclick = i.ondblclick = e => e.stopPropagation();
+    i.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); end(true); } else if (e.key === 'Escape') { e.preventDefault(); end(false); } };
+    i.onblur = () => end(true);
+    host.appendChild(i); i.focus(); i.select();
+  }
+  function startRename(gid) {
+    const r = gRow(gid), g = groupOf(gid); if (!r || !g) return;
+    inlineInput(r.querySelector('.fdb-gname'), g.name, '', v => {
+      if (v && v !== g.name && !db.groups.some(x => x.name === v)) change(g.name + ' → ' + v, () => renameGroup(gid, v));
+      else { if (v) renameGroup(gid, v); drawGroups(); }
+    });
+  }
+  function nameNew(recs) {
+    const r = gRow('new'); if (!r || r.querySelector('input')) return;
+    inlineInput(r, '', recs.length ? T('Name der Gruppe für') + ' ' + nProf(recs) : T('Name der Gruppe'), v => {
+      if (!v) { drawGroups(); return; }
+      if (recs.length) regroup(recs, v, true, { create: true });
+      else if (db.groups.some(g => g.name === v)) { toast(T('Eine Gruppe mit diesem Namen gibt es schon.')); drawGroups(); }
+      else change(T('Neue Gruppe') + ': ' + v, () => addGroup(v));
+    });
+  }
+  function deleteGroup(gid) { const g = groupOf(gid); if (g) change(T('Gruppe gelöscht (Profile bleiben)') + ': ' + g.name, () => removeGroup(gid)); }
+
+  // ---- Leiste unter der Profilliste: Rückgängig bzw. Aktionen für angehakte Profile
+  function drawBar() {
+    const list = $('fdbList'); if (!list) return;
+    let bar = $('fdbBar');
+    if (!bar) { bar = mkEl('div', 'fdb-bar'); bar.id = 'fdbBar'; list.parentElement.appendChild(bar); }
+    bar.textContent = '';
+    const line = (txt, btns) => {
+      const l = mkEl('div', 'fdb-barl'), t = mkEl('span', null, txt); t.title = txt; l.appendChild(t);
+      btns.forEach(([n, fn]) => { const b = mkEl('button', null, n); b.type = 'button'; b.onclick = fn; l.appendChild(b); }); bar.appendChild(l);
+    };
+    if (undoState) line(undoState.msg, [[T('↶ Rückgängig'), undoGroups]]);
+    const recs = visible().filter(p => U.cmp.has(p.id));
+    if (recs.length) line(recs.length + ' ' + T('angehakt'), [
+      [T('In Gruppe…'), e => { const q = e.currentTarget.getBoundingClientRect(); groupMenu(q.left, q.top, recs); }]]);
+    bar.style.display = bar.childNodes.length ? '' : 'none';
+  }
+
+  // ---- Menüs ------------------------------------------------------------------
+  function closeMenu() { if (menuEl) { menuEl.remove(); menuEl = null; } }
+  function openMenu(x, y, fill) {
+    closeMenu(); menuEl = mkEl('div', 'recent-menu open fdb-menu'); fill(menuEl); document.body.appendChild(menuEl);
+    const r = menuEl.getBoundingClientRect();
+    menuEl.style.left = Math.max(6, Math.min(x, window.innerWidth - r.width - 6)) + 'px';
+    menuEl.style.top = Math.max(6, Math.min(y, window.innerHeight - r.height - 6)) + 'px';
+  }
+  function item(m, txt, fn, color) {
+    const b = mkEl('button', 'fdb-mi'); b.type = 'button';
+    if (color) { const d = mkEl('span', 'fdb-gdot'); d.style.background = color; b.appendChild(d); }
+    b.appendChild(mkEl('span', null, txt)); b.onclick = () => { closeMenu(); fn(); }; m.appendChild(b); return b;
+  }
+  function groupMenu(x, y, recs) {
+    if (!recs.length) return;
+    openMenu(x, y, m => {
+      m.appendChild(mkEl('div', 'rm-head', nProf(recs)));
+      db.groups.forEach(g => {
+        const n = recs.filter(p => p.groups.indexOf(g.id) >= 0).length, all = n === recs.length;
+        item(m, g.name, () => regroup(recs, g.id, !all), g.color).appendChild(mkEl('span', 'fdb-mck', all ? '✓' : n ? '–' : ''));
+      });
+      m.appendChild(mkEl('div', 'fdb-gsep'));
+      item(m, '+ ' + T('Neue Gruppe') + '…', () => nameNew(recs));
+      if (recs.some(p => p.groups.length)) item(m, T('Aus allen Gruppen nehmen'), () => regroup(recs, 'none', false));
+    });
+  }
+  function editMenu(x, y, gid) {
+    const g = groupOf(gid); if (!g) return;
+    openMenu(x, y, m => {
+      m.appendChild(mkEl('div', 'rm-head', g.name));
+      item(m, T('Umbenennen'), () => startRename(gid));
+      const sw = mkEl('div', 'fdb-sw');
+      COLORS.forEach(c => { const b = mkEl('button', c === g.color ? 'on' : null); b.type = 'button'; b.style.background = c; b.title = T('Farbe'); b.onclick = () => { closeMenu(); g.color = c; save(); drawList(); drawDetail(); }; sw.appendChild(b); });
+      m.appendChild(sw);
+      item(m, T('Gruppe löschen (Profile bleiben)'), () => deleteGroup(gid)).classList.add('bad');
+    });
+  }
+
+  // ---- Ziehen -------------------------------------------------------------------
+  function dragStart(e, what) {
+    if (e.button !== 0 || e.pointerType === 'touch' || D) return;     // Finger: Liste scrollt, Zuordnung per Menü
+    D = { x: e.clientX, y: e.clientY, mx: e.clientX, my: e.clientY, what, shift: e.shiftKey, on: false, target: null };
+    window.addEventListener('pointermove', dragMove); window.addEventListener('pointerup', dragUp); window.addEventListener('pointercancel', dragEnd);
+  }
+  function dragMove(e) {
+    if (!D) return;
+    if (!(e.buttons & 1)) { dragEnd(); return; }                       // Taste außerhalb des Fensters losgelassen
+    D.mx = e.clientX; D.my = e.clientY; D.shift = e.shiftKey;
+    if (!D.on) {
+      if (Math.hypot(D.mx - D.x, D.my - D.y) < 5) return;
+      D.on = true; closeMenu(); if (D.what.recs) D.recs = D.what.recs();
+      D.ghost = mkEl('div', 'recent-menu open fdb-ghost'); document.body.appendChild(D.ghost);
+      document.body.classList.add('fdb-dragging');
+      D.timer = setInterval(() => {                                    // am Rand der Seitenleiste mitscrollen
+        const s = $('side'); if (!s || !D) return; const r = s.getBoundingClientRect();
+        if (D.mx < r.left || D.mx > r.right) return;
+        const v = D.my < r.top + 36 ? -9 : D.my > r.bottom - 36 ? 9 : 0; if (v) { s.scrollTop += v; dragHover(); }
+      }, 30);
+    }
+    e.preventDefault(); dragHover();
+  }
+  function dragHover() {
+    const box = $('fdbGroupList'); if (!box) return;
+    [...box.children].forEach(r => r.classList.remove('drop', 'before', 'after'));
+    const el = document.elementFromPoint(D.mx, D.my); let r = el && el.closest('.fdb-g'); if (r && !box.contains(r)) r = null;
+    const gid = r ? r.dataset.gid : null; D.target = null;
+    let txt;
+    if (D.recs) {
+      txt = nProf(D.recs);
+      if (gid && gid !== 'all') {
+        D.target = gid; r.classList.add('drop');
+        const mv = D.shift && groupOf(U.group) && U.group !== gid && groupOf(gid);
+        txt = (mv ? T('Verschieben') + ': ' : '') + txt + ' → ' + (gid === 'new' ? T('Neue Gruppe') : gid === 'none' ? T('Ohne Gruppe') : groupName(gid));
+      }
+    } else {
+      txt = groupName(D.what.gid);
+      if (gid && groupOf(gid) && gid !== D.what.gid) {
+        const q = r.getBoundingClientRect(); D.after = D.my > q.top + q.height / 2;
+        D.target = gid; r.classList.add(D.after ? 'after' : 'before');
+      }
+    }
+    D.ghost.textContent = txt; D.ghost.classList.toggle('ok', !!D.target);
+    D.ghost.style.left = Math.min(D.mx + 14, window.innerWidth - D.ghost.offsetWidth - 6) + 'px'; D.ghost.style.top = Math.min(D.my + 12, window.innerHeight - 36) + 'px';
+  }
+  function dragUp(e) {
+    if (!D) return;
+    if (D.on) { D.mx = e.clientX; D.my = e.clientY; D.shift = e.shiftKey; dragHover(); }
+    const q = D; dragEnd(); if (!q.on) return;
+    noClick = true; setTimeout(() => { noClick = false; }, 0);          // der Klick nach dem Ziehen zählt nicht
+    if (!q.target) return;
+    if (q.recs) {
+      if (q.target === 'new') setTimeout(() => nameNew(q.recs), 0);
+      else regroup(q.recs, q.target, true, { from: q.shift ? U.group : null });
+      return;
+    }
+    const g = groupOf(q.what.gid), rest = db.groups.filter(x => x !== g), at = rest.findIndex(x => x.id === q.target) + (q.after ? 1 : 0);
+    if (g && db.groups.indexOf(g) !== at) change(T('Reihenfolge der Gruppen geändert'), () => { rest.splice(at, 0, g); db.groups = rest; save(); });
+  }
+  function dragEnd() {
+    window.removeEventListener('pointermove', dragMove); window.removeEventListener('pointerup', dragUp); window.removeEventListener('pointercancel', dragEnd);
+    if (D) { clearInterval(D.timer); if (D.ghost) D.ghost.remove(); } D = null;
+    document.body.classList.remove('fdb-dragging');
+    const box = $('fdbGroupList'); if (box) [...box.children].forEach(r => r.classList.remove('drop', 'before', 'after'));
+  }
+  window.addEventListener('click', e => { if (noClick) { noClick = false; e.stopPropagation(); e.preventDefault(); } }, true);
+  window.addEventListener('pointerdown', e => { if (menuEl && !menuEl.contains(e.target)) closeMenu(); }, true);
+  window.addEventListener('blur', () => { if (D) dragEnd(); });
+  window.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && (D || menuEl)) { e.preventDefault(); e.stopPropagation(); if (D) dragEnd(); closeMenu(); return; }
+    if (e.key === 'Shift' && D && D.on) { D.shift = true; dragHover(); return; }
+    const a = document.activeElement, field = a && (a.tagName === 'TEXTAREA' || (a.tagName === 'INPUT' && a.type !== 'checkbox'));
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && undoState && !field && state.activeTab === 'foildb') { e.preventDefault(); undoGroups(); }
+  }, true);
+  window.addEventListener('keyup', e => { if (e.key === 'Shift' && D && D.on) { D.shift = false; dragHover(); } }, true);
 
   // ---- Vergleichsbild -------------------------------------------------------
   function drawCanvas() {
@@ -447,19 +718,20 @@
     box.appendChild(mk('div', 'gh', T('Gruppen') + (targetsG.length > 1 ? ' · ' + targetsG.length + ' ' + T('Profile') : '')));
     if (targetsG.length > 1) box.appendChild(mk('div', 'fdb-hint', T('Zuordnung gilt für alle angehakten Profile: ') + targetsG.map(p => p.name).join(', ')));
     { const wrap = mk('div', 'fdb-groups');
-      if (!db.groups.length) wrap.appendChild(mk('span', 'fdb-hint', T('Noch keine Gruppen — unten anlegen.')));
       db.groups.forEach(g => {
-        const l = mk('label'); const c = document.createElement('input'); c.type = 'checkbox';
-        const n = targetsG.filter(p => p.groups.indexOf(g.id) >= 0).length;
-        c.checked = n === targetsG.length; c.indeterminate = n > 0 && n < targetsG.length;
-        c.onchange = () => { assignGroup(targetsG, g.id, c.checked); drawDetail(); drawList(); drawTable(); refreshPickers(); };
-        l.appendChild(c); l.appendChild(document.createTextNode(' ' + g.name)); wrap.appendChild(l);
+        const n = targetsG.filter(p => p.groups.indexOf(g.id) >= 0).length, all = n === targetsG.length;
+        const c = mk('button', 'fdb-tog' + (all ? ' on' : n ? ' part' : ''), (all ? '✓ ' : n ? '– ' : '+ ') + g.name); c.type = 'button';
+        c.style.borderColor = g.color; if (n) c.style.background = g.color + (all ? '40' : '1c');
+        c.setAttribute('aria-pressed', all ? 'true' : n ? 'mixed' : 'false');
+        c.title = T(all ? 'Klick: aus der Gruppe nehmen' : 'Klick: in die Gruppe legen');
+        c.onclick = () => regroup(targetsG, g.id, !all);
+        wrap.appendChild(c);
       });
       box.appendChild(wrap);
       const row = mk('div', 'fdb-btns');
       const inp = document.createElement('input'); inp.type = 'text'; inp.placeholder = T('Neue Gruppe (z. B. „Thermik", „Speed", „Leitwerk")'); inp.style.flex = '1';
       const b = mk('button', null, T('+ Gruppe'));
-      const go = () => { const gid = addGroup(inp.value); if (!gid) return; assignGroup(targetsG, gid, true); inp.value = ''; groupsChanged(); drawDetail(); };
+      const go = () => { if (inp.value.trim()) regroup(targetsG, inp.value, true, { create: true }); };
       b.onclick = go; inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
       row.appendChild(inp); row.appendChild(b); box.appendChild(row); }
 
@@ -536,6 +808,7 @@
   // Live-Polare zum Entwurf (NeuralFoil aus dem Reiter „Aerodynamik"): läuft nach
   // jeder Änderung kurz verzögert mit; die vorige Kurve bleibt gestrichelt zum
   // Vergleich stehen. Ohne NeuralFoil im Build bleibt der Abschnitt weg.
+  const kfmN = () => (state.cfg.aeroNcrit > 0 ? +state.cfg.aeroNcrit : 9);      // gemeinsames Ncrit
   const kfmNF = () => !!(window.NeuralFoil && NeuralFoil.ready && NeuralFoil.ready());
   const kfmXF = () => (App.aeroXfoil && App.aeroXfoil.ready()) ? App.aeroXfoil : null;
   let kfmPolT = 0, kfmPolRun = 0;
@@ -551,7 +824,7 @@
         const a0 = K.a0 != null ? K.a0 : -6, a1 = K.a1 != null ? K.a1 : 16;
         K.polBusy = true; kfmPolarDraw();
         const X = kfmXF();
-        const res = await X.run([{ prof: K.preview, name: 'KFm', Re, ncrit: 9, a0: Math.min(a0, a1), a1: Math.max(a0, a1), da: K.da || 0.5 }]);
+        const res = await X.run([{ prof: K.preview, name: 'KFm', Re, ncrit: kfmN(), a0: Math.min(a0, a1), a1: Math.max(a0, a1), da: K.da || 0.5 }]);
         if (id !== kfmPolRun || U.kfm !== K) return;
         const r = res && res[0] ? X.polarOf(res[0]) : null;
         K.opPt = null;
@@ -579,7 +852,7 @@
         const m = NeuralFoil.build(K.preview), Re = K.re || 1e5;
         if (m) {
           const a0 = K.a0 != null ? K.a0 : -6, a1 = K.a1 != null ? K.a1 : 16;
-          r = m.polar({ Re, a0: Math.min(a0, a1), a1: Math.max(a0, a1), da: K.da || 0.5 });
+          r = m.polar({ Re, ncrit: kfmN(), a0: Math.min(a0, a1), a1: Math.max(a0, a1), da: K.da || 0.5 });
           if (isFinite(K.aOp)) K.opPt = m.run(K.aOp, Re);
         }
       } catch (e) { r = null; }
@@ -598,10 +871,10 @@
     const Re = K.re || 1e5, a0 = K.a0 != null ? K.a0 : -6, a1 = K.a1 != null ? K.a1 : 16;
     let r = null;
     if (other === 'nf') {
-      try { const m = kfmNF() ? NeuralFoil.build(K.preview) : null; r = m ? m.polar({ Re, a0: Math.min(a0, a1), a1: Math.max(a0, a1), da: K.da || 0.5 }) : null; } catch (e) { r = null; }
+      try { const m = kfmNF() ? NeuralFoil.build(K.preview) : null; r = m ? m.polar({ Re, ncrit: kfmN(), a0: Math.min(a0, a1), a1: Math.max(a0, a1), da: K.da || 0.5 }) : null; } catch (e) { r = null; }
     } else {
       const X = kfmXF(); if (!X) { K.polCmp = null; K.polCmpWhy = App.aeroXfoil ? App.aeroXfoil.why() : ''; kfmPolarDraw(); return; }
-      const res = await X.run([{ prof: K.preview, name: 'KFm', Re, ncrit: 9, a0: Math.min(a0, a1), a1: Math.max(a0, a1), da: K.da || 0.5 }]);
+      const res = await X.run([{ prof: K.preview, name: 'KFm', Re, ncrit: kfmN(), a0: Math.min(a0, a1), a1: Math.max(a0, a1), da: K.da || 0.5 }]);
       if (id !== kfmCmpRun || U.kfm !== K) return;
       r = res && res[0] ? X.polarOf(res[0]) : null;
     }
@@ -1022,7 +1295,7 @@
     if (wired) return; wired = true;
     const f = $('fdbFilter'); if (f) f.oninput = () => { U.filter = f.value; drawList(); };
     const s = $('fdbSort'); if (s) s.onchange = () => { U.sort = s.value; drawList(); };
-    const g = $('fdbGroup'); if (g) g.onchange = () => { U.group = g.value; drawList(); };
+    const g = $('fdbGroup'); if (g) g.onchange = () => showGroup(g.value);
     const c = $('fdbCmpClear'); if (c) c.onclick = () => { U.cmp.clear(); drawList(); drawCanvas(); drawDetail(); };
     const a = $('fdbCmpAll'); if (a) a.onclick = () => { visible().forEach(p => U.cmp.add(p.id)); drawList(); drawCanvas(); drawDetail(); };
     wireCanvas();
@@ -1044,6 +1317,12 @@
   function foildbSidebar(side) {
     const { grp, hint, boolRow } = App;
     const TAB = 'foildb';
+    const gg = grp('Profilgruppen', true, TAB, { key: 'fdb_groups', alwaysOpen: true });
+    { const box = document.createElement('div'); box.className = 'fdb-gl'; box.id = 'fdbGroupList'; gg.body.appendChild(box); }
+    hint(gg.body, 'Profile aus der Liste auf eine Gruppe ziehen. Mehrere auf einmal: vorher anhaken (Strg-Klick, Umschalt-Klick für einen Bereich). Mit gedrückter Umschalttaste wird aus der angezeigten Gruppe verschoben statt zusätzlich zugeordnet. Klick auf eine Gruppe zeigt nur ihre Profile, Doppelklick benennt um, Ziehen ändert die Reihenfolge. Ein Profil kann in mehreren Gruppen liegen.');
+    side.appendChild(gg.g);
+    drawGroups(gg.body.firstChild);
+
     const g = grp('Profildatenbank', true, TAB, { key: 'fdb_main' });
     hint(g.body, 'Sammelt jedes Profil, das im Programm geladen wird (Tragflächendesigner, Auslegung, Aerodynamik, Formenbau, Rumpf, XFLR5-Import …). Die Gruppen erscheinen als Aufklappmenü bei der Profilwahl im Tragflächendesigner und in der Auslegung. Gespeichert maschinenweit — nicht im Projekt.');
     const btn = (t, fn, tip) => { const b = document.createElement('button'); b.textContent = T(t); if (tip) b.title = T(tip); b.onclick = fn; g.body.appendChild(b); return b; };
@@ -1069,26 +1348,6 @@
         + (fileOk ? T('Datei hotwing-profile.json neben der Einstellungsdatei') : T('nur Browser-Speicher (keine exe/Electron-Umgebung)'));
       g.body.appendChild(info); }
     side.appendChild(g.g);
-
-    const gg = grp('Gruppen verwalten', false, TAB, { key: 'fdb_groups' });
-    hint(gg.body, 'Freie Gruppen nach eigenen Kriterien (Einsatz, Dicke, Hersteller …). Ein Profil kann in mehreren Gruppen liegen — Zuordnung im Reiter beim jeweiligen Profil.');
-    if (!db.groups.length) hint(gg.body, 'Noch keine Gruppen.');
-    db.groups.forEach(x => {
-      const row = document.createElement('div'); row.style.cssText = 'display:flex;gap:4px;align-items:center;margin:2px 0';
-      const i = document.createElement('input'); i.type = 'text'; i.value = x.name; i.style.flex = '1';
-      i.onchange = () => { renameGroup(x.id, i.value); groupsChanged(); drawDetail(); };
-      const n = document.createElement('span'); n.className = 'hint'; n.textContent = db.profiles.filter(p => p.groups.indexOf(x.id) >= 0).length;
-      const d = document.createElement('button'); d.textContent = '✕'; d.style.color = 'var(--bad)'; d.title = T('Gruppe löschen (Profile bleiben)');
-      d.onclick = () => { if (window.confirm(T('Gruppe löschen? Die Profile bleiben erhalten.') + '\n' + x.name)) { removeGroup(x.id); groupsChanged(); drawDetail(); } };
-      row.appendChild(i); row.appendChild(n); row.appendChild(d); gg.body.appendChild(row);
-    });
-    { const row = document.createElement('div'); row.style.cssText = 'display:flex;gap:4px;margin-top:4px';
-      const i = document.createElement('input'); i.type = 'text'; i.placeholder = T('Neue Gruppe'); i.style.flex = '1';
-      const b = document.createElement('button'); b.textContent = '+';
-      const go = () => { if (addGroup(i.value)) { groupsChanged(); drawDetail(); } };
-      b.onclick = go; i.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
-      row.appendChild(i); row.appendChild(b); gg.body.appendChild(row); }
-    side.appendChild(gg.g);
 
     const gf = grp('Datenbank-Datei', false, TAB, { key: 'fdb_file' });
     hint(gf.body, 'Die gesamte Datenbank als JSON sichern oder auf einem anderen Rechner einspielen (wird zusammengeführt, nichts geht verloren).');

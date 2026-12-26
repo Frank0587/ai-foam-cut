@@ -80,7 +80,7 @@ lassen sich als Profil speichern und wieder laden.
 Ohne Fenster geht es auch:
 
 ```
-python build_tool_electron.py --cli --name "AI Foam Cut" --version 2.17
+python build_tool_electron.py --cli --name "AI Foam Cut" --version 2.18
 python build_tool_electron.py --cli --target linux
 ```
 

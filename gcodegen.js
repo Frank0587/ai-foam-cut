@@ -22,7 +22,145 @@
       ? T(' % (aus Kalibrierung langsam/schnell für Vorschub ') + state.cfg.feed + ' mm/min)'
       : T(' % (konstant während des Schnitts)');
   }
+  /* Pause an der Nase (Holmschnitt nach der Oberseite): Der Draht muss NOSE_CLEAR mm vor
+   * dem Profil stehen, sonst brennt er sich dort ein. Liefert den nötigen Versatz je Turm
+   * nach vorne; null, wenn eine Nasenverlängerung ihn schon so weit herausführt. */
+  const NOSE_CLEAR = 5;
+  function noseClearance(pr, cut) {
+    const R = pr.rootPath, Q = pr.tipPath; if (!R || !Q || R.length !== Q.length) return null;
+    let k = 0; for (let i = 1; i < R.length; i++) if (R[i].x < R[k].x) k = i;
+    const ahead = Math.min.apply(null, cut.root.pts.map(p => p.x)) - R[k].x;   // so weit steht die Bahn schon vor der Nase
+    if (ahead < -0.1 * (cut.root.chord || 0)) return null;   // hinterer Teil eines geteilten Kerns: keine Nase
+    const d = NOSE_CLEAR - (ahead > 2 ? ahead : 0);          // bis 2 mm: nur Abbrand, keine Verlängerung
+    if (d < 0.05) return null;
+    const at = (z, dx) => sweepProj2(pr.sweepRot, pr.zRoot, pr.zTip, R[k].x - dx, R[k].y, Q[k].x - dx, Q[k].y, z);
+    const [l, r] = [0, state.cfg.machineWidth].map(z => { const a = at(z, 0), b = at(z, d); return { dx: b.x - a.x, dy: b.y - a.y }; });
+    return { l, r };
+  }
+  // Nicht schneidbare Holme als Kommentar in den Kopf des Programms.
   function genOne(cut, segIdx) {
+    lowUsed = {};
+    const g = genOne0(cut, segIdx);
+    if (autoForce || !g || !g.text) return g;   // Probelauf der Automatik: nur die Bahn
+    const lowNow = lowUsed;
+    const iss = App.sparCutIssues ? App.sparCutIssues(segIdx) : [];
+    const tc = s => window.I18N ? window.I18N.tc(s) : s;
+    const head = iss.map(o => tc('; ' + T('ACHTUNG, nicht geschnitten: ') + App.sparLabel(o.i) + ' — ' + o.msg));
+    if (state.cfg.sparCut) (state.spars || []).forEach((sp, i) => {
+      if (sp.cutMode === 'auto' && !App.isPocket(sp) && App.sparAppliesTo(sp, segIdx) && !iss.some(o => o.i === i))
+        head.push(tc('; ' + T('Automatisch gewählt: ') + App.sparLabel(i) + ' — ' + sparAutoText(sp, lowNow[i])));
+    });
+    if (!head.length) return g;
+    return Object.assign({}, g, { text: head.join('\n') + '\n' + g.text, lines: (g.lines || 0) + head.length });
+  }
+  /* ===== Schnittzeitpunkt „Automatisch" (sp.cutMode 'auto') =====
+   * Probiert die erlaubten Abläufe (App.sparAllowedModes) am fertigen Programm durch und
+   * nimmt den mit der kürzesten Laufzeit (Summe über alle betroffenen Segmente), bei
+   * Gleichstand den mit weniger Pausen. Ein Plan gilt für die ganze Tragfläche, damit ein
+   * Holm in allen Segmenten zum selben Zeitpunkt geschnitten wird.
+   * autoForce = Probelauf { m: Zeitpunkt je Holm, side: Anfahrseite je Holm }. */
+  let autoForce = null, autoCache = null;
+  // Fingerabdruck der Rippen (die Tragfläche wird bei jedem Zeichnen als neues Objekt gebaut).
+  const wingSum = new WeakMap();
+  function wingPrint(W) {
+    let h = wingSum.get(W); if (h != null) return h;
+    h = 0; W.cuts.forEach(c => [c.root.pts, c.tip.pts].forEach(P => { for (const p of P) h = (h * 31 + Math.round(p.x * 1e4) * 7 + Math.round(p.y * 1e4)) % 9007199254740; }));
+    wingSum.set(W, h); return h;
+  }
+  let lowUsed = {};   // Holm-Nr. -> Anfahrseiten { front, rear } durch die Unterschale (seit dem letzten Leeren)
+  function progStats(text) {
+    const ax = [state.cfg.axX, state.cfg.axY, state.cfg.axU, state.cfg.axV], p = [0, 0, 0, 0];
+    let sec = 0, stops = 0, F = 0;
+    for (const raw of (Array.isArray(text) ? text : text.split('\n'))) {
+      if (/^\s*M0\b/.test(raw)) { stops++; continue; }
+      const l = raw.split(';')[0]; if (!/^\s*G[01]\b/.test(l)) continue;
+      const q = p.slice(); let any = false;
+      for (const w of l.trim().split(/\s+/)) {
+        if (w[0] === 'F') { F = parseFloat(w.slice(1)) || F; continue; }
+        const j = ax.findIndex(a => w.startsWith(a)); if (j < 0) continue;
+        const v = parseFloat(w.slice(ax[j].length)); if (isFinite(v)) { q[j] = v; any = true; }
+      }
+      if (any && F > 0) sec += Math.max(Math.hypot(q[0] - p[0], q[1] - p[1]), Math.hypot(q[2] - p[2], q[3] - p[3])) / F * 60;
+      for (let j = 0; j < 4; j++) p[j] = q[j];
+    }
+    return { sec, stops };
+  }
+  // Nummer des Holms; Kopien (z. B. mit fester Anfahrt) über ihre Lage zuordnen.
+  function sparIdx(sp) {
+    const L = state.spars || [], s = sp._xOf || sp, i = L.indexOf(s);
+    return i >= 0 ? i : L.findIndex(o => o.cutMode === s.cutMode && o.shape === s.shape && o.name === s.name && o.pos === s.pos
+      && o.posTip === s.posTip && o.segFrom === s.segFrom && o.segTo === s.segTo);
+  }
+  function sparAutoMode(sp) {
+    const i = sparIdx(sp);
+    if (autoForce && autoForce.m[i]) return autoForce.m[i];
+    const al = App.sparAllowedModes(sp);
+    if (al.length < 2 || autoForce) return al[0] || 'none';
+    const p = sparAutoPlan();
+    return (p && p.m[i]) || al[0];
+  }
+  function sparAutoPlan() {
+    const W = App.wing, L = state.spars || [];
+    if (!W || !W.cuts || !state.cfg.sparCut || autoForce) return null;
+    const au = L.map((sp, i) => ({ sp, i })).filter(o => o.sp.cutMode === 'auto' && !App.isPocket(o.sp));
+    if (!au.length) return null;
+    // Nur einfache cfg-Werte (große Listen wie Laminate/Bibliotheken ändern die Bahn nicht) — wird beim Zeichnen oft gerufen.
+    let ck = JSON.stringify(state.cfg.noseBarGroups || 0);
+    for (const k in state.cfg) { const v = state.cfg[k]; if (v === null || typeof v !== 'object') ck += '|' + v; }
+    const key = ck + JSON.stringify([wingPrint(W), L, state.segments.map(s => Object.assign({}, s, { profile: 0 })), App.currentKerf(), outsideFeed(), state.material.id, state.material.safeH]);
+    if (autoCache && autoCache.key === key) return autoCache.plan;
+    const segs = state.segments.map((s, k) => k).filter(k => W.cuts[k] && au.some(o => App.sparAppliesTo(o.sp, k)));
+    const run = (m, side) => {
+      autoForce = { m, side: side || {} }; lowUsed = {};
+      try { return segs.reduce((r, k) => { const s = progStats(genOne0(W.cuts[k], k).text); return { sec: r.sec + s.sec, stops: r.stops + s.stops }; }, { sec: 0, stops: 0 }); }
+      finally { autoForce = null; }
+    };
+    let plan = null;
+    try {
+      const allow = {}, ch = [];
+      au.forEach(o => { const a = App.sparAllowedModes(o.sp); allow[o.i] = a.length ? a : ['none']; if (a.length > 1) ch.push(o.i); });
+      const better = (a, b) => a.sec < b.sec - 5 || (a.sec < b.sec + 5 && (a.stops < b.stops || (a.stops === b.stops && a.sec < b.sec - 0.01)));
+      let best = null;
+      const test = m => { const r = run(m); r.m = m; r.low = lowUsed; if (!best || better(r, best)) best = r; };
+      // Startpunkte: alle Holme möglichst zum selben Zeitpunkt (eine gemeinsame Pause),
+      // danach je Holm einzeln verbessern.
+      const seen = {}, once = m => { const k = JSON.stringify(m); if (!seen[k]) { seen[k] = 1; test(m); } };
+      ['during', 'after', 'afterTop'].forEach(w => { const m = {}; au.forEach(o => { m[o.i] = allow[o.i].includes(w) ? w : allow[o.i][0]; }); once(m); });
+      ch.forEach(i => allow[i].forEach(w => once(Object.assign({}, best.m, { [i]: w }))));
+      plan = best; plan.segs = segs.length;
+      // Vergleich: Einstellung vor dem Umschalten auf „Automatisch" (sonst: nach dem Schnitt, von vorne).
+      const pm = {}, ps = {};
+      au.forEach(o => { const a = o.sp.autoFrom || {}; pm[o.i] = a.m || (allow[o.i].includes('after') ? 'after' : allow[o.i][0]); ps[o.i] = a.side || 'front'; });
+      autoForce = { m: pm, side: ps };
+      let ok; try { ok = !au.some(o => App.sparHingeSevers(o.sp)); } finally { autoForce = null; }
+      plan.prev = ok ? run(pm, ps) : null;
+    } catch (e) { plan = null; }
+    autoCache = { key, plan };
+    // Anzeige in der Seitenleiste nachführen (wird beim Zeichnen nicht neu aufgebaut).
+    setTimeout(() => { const el = document.getElementById('sparAutoInfo'); if (el) el.textContent = sparAutoSummary(); }, 0);
+    return plan;
+  }
+  // „nach dem Schnitt, durch die Unterschale von hinten"
+  function sparAutoText(sp, low) {
+    const m = App.sparModeOf(sp), t = m === 'during' ? T('während des Schnitts') : m === 'afterTop' ? T('nach der Oberseite') : m === 'after' ? T('nach dem Schnitt') : T('kein Ablauf möglich');
+    if (!App.sparRunLow(sp)) return t;
+    if (!low) return t;
+    return t + (low.rear && low.front ? T(', durch die Unterschale, je nach Segment von vorne oder hinten')
+      : low.rear ? T(', durch die Unterschale von hinten') : T(', durch die Unterschale von vorne'));
+  }
+  function sparAutoSummary() {
+    const p = sparAutoPlan(); if (!p) return '';
+    const mn = s => (s / 60).toFixed(1);
+    let t = (state.spars || []).map((sp, i) => (sp.cutMode === 'auto' && !App.isPocket(sp) ? App.sparLabel(i) + ': ' + sparAutoText(sp, (p.low || {})[i]) + '. ' : '')).join('');
+    t += (p.segs > 1 ? T('Laufzeit aller Segmente ca. ') : T('Laufzeit ca. ')) + mn(p.sec) + T(' min, Pausen: ') + p.stops + '. ';
+    if (p.prev) {
+      const d = p.prev.sec - p.sec;
+      t += d > 3 || p.prev.stops > p.stops ? T('Vorher: ') + mn(p.prev.sec) + T(' min, Pausen: ') + p.prev.stops + T('. Gespart: ') + mn(Math.max(0, d)) + ' min.'
+        : T('Die vorherige Einstellung war schon gleich schnell.');
+    }
+    return t;
+  }
+  function genOne0(cut, segIdx) {
     const seg = state.segments[segIdx];
     let pr = App.projectCut(cut, seg);
     // Kern vorne/hinten geteilt (kernteilung.js): Bahn des gewählten Teils, die Trennfuge
@@ -74,6 +212,7 @@
     // „inline"-Modus liefert nur Anfahrt→Tasche→Sicherheitshöhe je Holm.
     const spT = state.cfg.sparCut ? sparPocketLines(pr, cut, segIdx, Object.assign({}, opt, { inline: true, modeFilter: 'afterTop' })) : null;
     const optT = Object.assign({}, opt, { noseSpar: (spT && spT.body.length) ? spT.body : null });
+    if (optT.noseSpar) optT.noseClear = noseClearance(pr, cut);
     const g0 = HotWire.gcode(pr, optT);
     const g = { text: g0.text, lines: g0.lines,
       cutLengthFoam: (g0.cutLengthFoam || 0) + (spT ? spT.foam : 0),
@@ -128,6 +267,7 @@
     // Gemeinsame Ausgabe einer Wurzel-/Rand-Sequenz (2D-Rippenpunkte, gleiche
     // Punktzahl): auf Sicherheitshöhe über den ersten Punkt, senkrecht einstechen,
     // Sequenz abfahren, am letzten Punkt senkrecht heraus auf Sicherheitshöhe.
+    // Vorschub nach der SCHNELLEREN Rippe: außen kann der Weg länger sein als an der Wurzel.
     function emitSeq(Rex, Tex, label) {
       const n = Math.min(Rex.length, Tex.length); if (n < 2) return false;
       const L = [], R = [];
@@ -146,7 +286,7 @@
         const dL = Math.hypot(L[i].x - L[i - 1].x, L[i].y - L[i - 1].y);
         const dR = Math.hypot(R[i].x - R[i - 1].x, R[i].y - R[i - 1].y);
         const dMax = Math.max(dL, dR);
-        const dRoot = Math.hypot(Rex[i].x - Rex[i - 1].x, Rex[i].y - Rex[i - 1].y);
+        const dRoot = Math.max(Math.hypot(Rex[i].x - Rex[i - 1].x, Rex[i].y - Rex[i - 1].y), Math.hypot(Tex[i].x - Tex[i - 1].x, Tex[i].y - Tex[i - 1].y));
         // Sub-Auflösungs-Segmente (< 0,02 mm, z. B. Taschen-Schließpunkt) NICHT über
         // feed·dMax/dRoot hochrechnen — dRoot≈0 würde F auf maxFeed hochreißen
         // (Geschwindigkeitsspitze). Solche Kleinstschritte mit feed fahren.
@@ -159,15 +299,89 @@
       cutAny = true;
       return true;
     }
+    const homeLines = () => [`G1 ${ax.x}${f(0)} ${ax.y}${f(safeY)} ${ax.u}${f(0)} ${ax.v}${f(safeY)} F${maxMove.toFixed(0)} ; über den Block zurück (max)`,
+      `G1 ${ax.x}${f(0)} ${ax.y}${f(0)} ${ax.u}${f(0)} ${ax.v}${f(0)} F${maxMove.toFixed(0)} ; zurück auf den Nullpunkt (max)`].map(l => window.I18N ? window.I18N.tc(l) : l);
+    // Maschinenlage der Türme -> Punkt an Wurzel- und Randrippe (auch bei gedrehtem Werkstück).
+    function ribsOf(q) {
+      const inv = (x, z) => (rot ? SweepRot.rotXZ(x, z - (rot.dz || 0), -rot.angleRad, rot.pivot.x, rot.pivot.z) : { x, z });
+      const A = inv(q[0].x, 0), B = inv(q[1].x, mw);
+      return [zR, zT].map(z => { const t = (z - A.z) / ((B.z - A.z) || 1); return { x: A.x + (B.x - A.x) * t, y: q[0].y + (q[1].y - q[0].y) * t }; });
+    }
+    /* Schlitz an der Unterseite: mit Schnittvorschub waagrecht durch die Unterschale unter
+     * den Schlitz, senkrecht hinein, einmal herum und auf demselben Weg zurück.
+     *   Seite des Nullpunkts: direkt vom Nullpunkt auf die Fahrhöhe und hinein.
+     *   Gegenseite: über den Block, an dessen Kante hinunter auf die Fahrhöhe.
+     * side 'front'/'rear', sonst die schnellere Seite. */
+    function emitLow(Rex, Tex, yT, label, side, idx) {
+      const near = sx < 0 ? 'rear' : 'front';
+      if (side !== 'front' && side !== 'rear') {
+        const keep = { n: body.length, foam, mins, cutAny }, t = {};
+        for (const s of ['front', 'rear']) {
+          emitLow(Rex, Tex, yT, label, s, -1);
+          t[s] = progStats(body.concat(cutAny ? homeLines() : [])).sec;
+          body.length = keep.n; foam = keep.foam; mins = keep.mins; cutAny = keep.cutAny;
+        }
+        side = t.rear < t.front ? 'rear' : 'front';
+      }
+      if (idx >= 0) (lowUsed[idx] = lowUsed[idx] || {})[side] = 1;
+      const back = side === 'rear', direct = side === near;
+      const n = Math.min(Rex.length, Tex.length); if (n < 2) return false;
+      // Ohne Blockschnitt steht vorn die Rohblockkante: 3 mm davor eintauchen.
+      const F = App.blockCutGeom(cut, state.segments[segIdx], pr).ribs, d = opt.blockCut ? 0 : 3;
+      const x0 = direct ? ribsOf([{ x: ox, y: yT }, { x: ox, y: yT }]) : null;   // Draht über dem Nullpunkt
+      const a = direct ? [{ x: x0[0].x, y: yT }, { x: x0[1].x, y: yT }]
+        : back ? [{ x: F.rearR + d, y: yT }, { x: F.rearT + d, y: yT }] : [{ x: F.frontR - d, y: yT }, { x: F.frontT - d, y: yT }], b = [{ x: Rex[0].x, y: yT }, { x: Tex[0].x, y: yT }];
+      const e = [{ x: Rex[n - 1].x, y: yT }, { x: Tex[n - 1].x, y: yT }];
+      const seq = [a, b]; for (let i = 0; i < n; i++) seq.push([Rex[i], Tex[i]]);
+      seq.push(e, a);
+      const P = seq.map(q => [0, mw].map(z => sweepProj2(rot, zR, zT, q[0].x, q[0].y, q[1].x, q[1].y, z)));
+      const go = (q, yl, yr, v, c) => em(`G1 ${ax.x}${fx(q[0].x)} ${ax.y}${yl} ${ax.u}${fx(q[1].x)} ${ax.v}${yr} F${v.toFixed(0)}${c ? ' ; ' + c : ''}`);
+      em('; --- ' + label + ' ---');
+      if (direct) {
+        if (cutAny) { homeLines().forEach(l => body.push(l)); cutAny = false; }
+        go(P[0], fy(yT), fy(yT), capF(feed), T('vom Nullpunkt auf Höhe der Unterschale'));
+      } else {
+        if (!cutAny)
+          em(`G1 ${ax.x}${f(0)} ${ax.y}${f(safeY)} ${ax.u}${f(0)} ${ax.v}${f(safeY)} F${maxMove.toFixed(0)} ; hoch auf Sicherheitshöhe (max)`);
+        go(P[0], f(safeY), f(safeY), maxMove, back ? T('über die hintere Blockkante (max)') : T('über die vordere Blockkante (max)'));
+        go(P[0], fy(P[0][0].y), fy(P[0][1].y), capF(feed), back ? T('hinter dem Kern hinunter auf Höhe der Unterschale') : T('vor dem Kern hinunter auf Höhe der Unterschale'));
+      }
+      for (let i = 1; i < P.length; i++) {
+        const dMax = Math.max(...[0, 1].map(j => Math.hypot(P[i][j].x - P[i - 1][j].x, P[i][j].y - P[i - 1][j].y)));
+        // Schnittvorschub für die SCHNELLERE Rippe: außen kann der Weg viel länger sein als an der Wurzel.
+        const dRoot = Math.max(...[0, 1].map(j => Math.hypot(seq[i][j].x - seq[i - 1][j].x, seq[i][j].y - seq[i - 1][j].y)));
+        const v = dRoot > 0.02 ? capF(feed * dMax / dRoot) : capF(feed), vRoot = dMax > 1e-6 ? dRoot * v / dMax : v;
+        go(P[i], fy(P[i][0].y), fy(P[i][1].y), v, i === 1 ? T('waagrecht durch die Unterschale bis unter den Schlitz') : i === 2 ? T('senkrecht zum Schlitz')
+          : i === P.length - 1 ? T('durch die Unterschale zurück') : '');
+        foam += dRoot; mins += vRoot > 1e-6 ? dRoot / vRoot : 0;
+      }
+      if (direct) go(P[0], f(0), f(0), capF(feed), T('zurück auf den Nullpunkt'));
+      else {
+        go(P[0], f(safeY), f(safeY), capF(feed), back ? T('hinter dem Kern hinauf auf Sicherheitshöhe') : T('vor dem Kern hinauf auf Sicherheitshöhe'));
+        cutAny = true;
+      }
+      return true;
+    }
+    // Schlitze durch die Unterschale zuletzt (der Kern liegt danach nicht mehr voll auf).
+    spars.sort((p1, p2) => (App.sparRunLow(p1) ? 1 : 0) - (App.sparRunLow(p2) ? 1 : 0));
     spars.forEach(sp => {
+      if (App.sparHingeSevers(sp)) return;   // würde das Ruder abtrennen (Warnung: sparCutIssues)
       const no = (state.spars || []).indexOf(sp._xOf || sp) + 1;
       try {
-        const topSp = Object.assign({}, sp, { approach: 'top', approachAbs: true });   // immer von oben anfahren (Maschinen-oben, auch kopfüber)
+        // Auslaufender Schlitz: offene Seite unten -> durch die Unterschale (low), sonst von
+        // oben. Nur, wenn das Segment ihn noch erreicht.
+        const run = App.sparRunOut(sp);
+        if (run && App.segZ[segIdx].z0 >= run.zX) return;
+        const low = run && App.sparRunLow(sp) ? App.sparLowTravel(cut, segIdx) : null;
+        if (low && low.err) return;
+        const topSp = Object.assign({}, sp, { approach: 'top', approachAbs: true, _wire: true });   // immer von oben anfahren (Maschinen-oben, auch kopfüber)
         const yco = App.sparYc(sp);
         const coreR = App.sparCoreOf(cut.root.pts, segIdx, 'root'), coreT = App.sparCoreOf(cut.tip.pts, segIdx, 'tip');
-        const gr = App.sparOnProfile(topSp, cut.root.pts, coreR || cut.root.pts, App.sparFromLE(sp, segIdx, 'root'), yco, 'root', coreR);
-        const gt = App.sparOnProfile(topSp, cut.tip.pts, coreT || cut.tip.pts, App.sparFromLE(sp, segIdx, 'tip'), yco, 'tip', coreT);
+        let gr = App.sparOnProfile(topSp, cut.root.pts, coreR || cut.root.pts, App.sparFromLE(sp, segIdx, 'root'), yco, 'root', coreR);
+        let gt = App.sparOnProfile(topSp, cut.tip.pts, coreT || cut.tip.pts, App.sparFromLE(sp, segIdx, 'tip'), yco, 'tip', coreT);
         if (!gr || !gr.lead || !gt || !gt.lead) return;   // reicht bis zur Oberfläche -> überspringen
+        const air = App.hingeAirFactor(sp, gr, gt);   // Fuge außen größer: innen in der Luft weiter ausholen
+        if (air > 1) { gr = App.hingeReachOut(gr, air); gt = App.hingeReachOut(gt, 1); }
         const kh = App.sparKerfHalf(sp, cut, gr.poly, gt.poly, gr.lead, gt.lead);   // Abbrand je Rippe (Modus/Bezug: global oder je Holm)
         // Ecken-Anker nur bei gleicher Ecken-Anzahl an Wurzel und Rand (s. applySparCuts).
         const kR = App.kerfKeepTopology(gr.lead[1], gr.poly, gr.lead[0], kh.root, cut.root.pts, false);
@@ -178,6 +392,8 @@
         const Rex = App.holeExcursionFinish(gr.lead[1], hpR.loop, hpR.corner, false, noAnchor);
         const Tex = App.holeExcursionFinish(gt.lead[1], hpT.loop, hpT.corner, false, noAnchor);
         if (Math.min(Rex.length, Tex.length) < 3) return;
+        if (low) { emitLow(Rex, Tex, low.y, T('Holm ') + no + T(' · Holmausschnitt durch die Unterschale'),
+          autoForce && autoForce.side[no - 1] ? autoForce.side[no - 1] : sp.cutMode === 'auto' ? 'auto' : sp.lowSide || 'front', no - 1); return; }
         // Kern vorne/hinten geteilt: nur das Stück im Material dieses Teils (null = Holm
         // liegt ganz im anderen Teil), Ein-/Ausstich dann jenseits der Fuge.
         let Rq = Rex, Tq = Tex;
@@ -185,10 +401,7 @@
         emitSeq(Rq, Tq, T('Holm ') + no + T(' · Holmausschnitt'));
       } catch (e) { /* einzelnen Holm überspringen */ }
     });
-    if (cutAny && !opt.inline) {
-      em(`G1 ${ax.x}${f(0)} ${ax.y}${f(safeY)} ${ax.u}${f(0)} ${ax.v}${f(safeY)} F${maxMove.toFixed(0)} ; über den Block zurück (max)`);
-      em(`G1 ${ax.x}${f(0)} ${ax.y}${f(0)} ${ax.u}${f(0)} ${ax.v}${f(0)} F${maxMove.toFixed(0)} ; zurück auf den Nullpunkt (max)`);
-    }
+    if (cutAny && !opt.inline) homeLines().forEach(l => body.push(l));
     return { body, foam, mins };
   }
   /* Vollständiges Programm „nur Holmausschnitt“ (kein Profil/Block). */
@@ -1077,10 +1290,12 @@
     state.lastGcode = { text, cutLengthFoam: cutLen, estMinutes: mins, lines };
     const warnLines = feedJumpLines(text);
     setGcode(text, warnLines);
+    const nIss = (App.kernTeileOn && App.kernTeileOn()) || !App.sparCutIssues ? 0 : App.sparCutIssues(App.activeIdx()).length;
     const info = document.getElementById('gInfo');
     if (info) info.textContent =
       `${lines}${T(' Zeilen · Schnittlänge ')}${cutLen.toFixed(0)}${T(' mm · ~')}${mins.toFixed(1)}${T(' min')}`
-      + (warnLines.size ? ` · ⚠ ${warnLines.size} ${warnLines.size > 1 ? T('Portal-Sprünge') : T('Portal-Sprung')} (≥10%)` : '');
+      + (warnLines.size ? ` · ⚠ ${warnLines.size} ${warnLines.size > 1 ? T('Portal-Sprünge') : T('Portal-Sprung')} (≥10%)` : '')
+      + (nIss ? ` · ⚠ ${nIss} ${T('Holm(e) nicht geschnitten')}` : '');
     Sim3D.load(text, buildScene());
   }
 
@@ -1156,6 +1371,7 @@
 
   // ---- Registry ----
   Object.assign(App, { applyFeedMode, applyPauseReheat, applyPreheat, applyRelay, autoGen, relayCmds, blockHGcode, calibGcode, contourCutter, genOne, guillotineGcode });
+  Object.assign(App, { sparAutoMode, sparAutoPlan, sparAutoText, sparAutoSummary });
   Object.assign(App, { heatNote, negGcode, regenGcode, sparOnlyProgram, sparPocketLines, toInverseTime, watermark });
   if (App.dxfProjection) App.dxfGcode = dxfGcode;
 })();

@@ -764,7 +764,7 @@
   function downloadNamed(name, text, mime, which) {
     return promptFileName(name).then(nm => {
       if (nm == null) return;
-      download(nm, text, mime, which);
+      App.download(nm, text, mime, which);   // über App: Vorschau (exportpreview.js)
     });
   }
   // ---------- Achsnamen-Abfrage beim G-Code-Export ----------
@@ -903,7 +903,7 @@
         const sw = s => s.replace(/[A-Z]/g, l => m[l] || l);
         text = text.replace(/^(;\s*(?:Achsen|Axes): L=)([A-Z]{2})(\s+R=)([A-Z]{2})/m, (x, a, l, b, r) => a + sw(l) + b + sw(r));
       }
-      download(name, text, 'text/plain', 'svGcode');
+      App.download(name, text, 'text/plain', 'svGcode', { axes: ax });   // über App: Vorschau (exportpreview.js)
     });
   }
   // Dateiendungen, die ein Maschinenprogramm enthalten - in der Demo gesperrt.

@@ -34,6 +34,8 @@
     alpha: 0,               // Anstellwinkel der Wurzelsehne gegen den Tisch (°, + = Nase hoch)
     hRef: 'low',            // Höhe innen an der Wurzel: 'low' tiefster Punkt des Wurzelprofils | 'le' Nasenleiste der Wurzel (alt 'root' = 'le')
     h: 60,                  // Höhe über dem Tisch (mm) der Stützen bzw. bei 'root' der Wurzel-Nasenleiste
+    fus: false,             // alles aus dem Reiter „Rumpf“: Anstellwinkel, Lage und Abstand der Wurzel, Leitwerk (live)
+    fusTilt: 0, fusH: 60,   // dann: Rumpfachse gegen den Tisch (°), tiefster Punkt des Rumpfs über dem Tisch (mm)
     stands: [{ z: 100 }],   // Stützen: Abstand ab Wurzel (mm)
     t: 10,                  // Plattendicke der Stützen (mm)
     pad: 0.5,               // Spiel / Polster zur Profilunterseite (mm, senkrecht zur Oberfläche)
@@ -99,6 +101,7 @@
     p.alpha = clamp(num(c.alpha, 0), -30, 30);
     p.hRef = c.hRef === 'le' || c.hRef === 'root' ? 'le' : 'low';   // 'root' (alt) = Nasenleiste der Wurzel = 'le'
     p.h = clamp(num(c.h, 60), 0, 3000);
+    p.fus = !!c.fus && !!window.RumpfPro; p.fusTilt = clamp(num(c.fusTilt, 0), -20, 20); p.fusH = clamp(num(c.fusH, 60), 0, 3000);
     p.stands = (c.stands || []).map(s => ({ z: Math.max(0, num(s && s.z, 100)) }));
     p.t = clamp(num(c.t, 10), 1, 300); p.pad = clamp(num(c.pad, 0.5), 0, 30);
     p.extF = clamp(num(c.extF, 8), 0, 500); p.extR = clamp(num(c.extR, 8), 0, 500);
@@ -162,7 +165,7 @@
     for (let i = 0; i < n; i++) P.push([s.le0 + A[i].x + (B[i].x - A[i].x) * t, sgn * (A[i].y + (B[i].y - A[i].y) * t)]);
     return dedup(P);
   }
-  const profAt = (G, z) => { const { s, t } = locate(G, z); return profSeg(s, t); };
+  const profAt = (G, z) => { if (G.at) return G.at(z); const { s, t } = locate(G, z); return profSeg(s, t); };
   // Drehung um den Anstellwinkel (+ = Nase hoch, x nach hinten, y oben)
   const rotFn = deg => { const a = deg * D2R, c = Math.cos(a), s = Math.sin(a); return (x, y) => [x * c + y * s, -x * s + y * c]; };
 
@@ -372,7 +375,7 @@
     src = src || rootSource(G);
     const R = rotFn(p.alpha), Nw = R(src.xn - G.xLE0, src.yn - G.yLE0);   // Nase der Wurzelrippe gegenüber der Bezugsnase
     const lowRoot = Math.min(...src.loop.map(q => R(q[0] - src.un, q[1] - src.yn)[1]));   // tiefster Punkt unter der Nase
-    const sW = p.hRef === 'low' ? p.h - Nw[1] - lowRoot : p.h - Nw[1];
+    const sW = p.sW0 != null ? p.sW0 : p.hRef === 'low' ? p.h - Nw[1] - lowRoot : p.h - Nw[1];
     return { sW, src, leRoot: sW + Nw[1], lowRoot: sW + Nw[1] + lowRoot };
   }
   // Beide Seitenflächen einer Stütze folgen der Tragfläche an ihrer eigenen Spannweitenlage (z ∓ t/2): Pfeilung der Endleiste
@@ -410,6 +413,23 @@
     const y1 = Math.max(yLow, y0 + 2 * D + 1), w = y => y <= y0 ? 0 : y >= y1 ? 1 : (y - y0) / (y1 - y0);
     const mk = S => { const fx = ux(S), fy = uy(S); return q => [q[0] + fx(q[0]), q[1] + w(q[1]) * fy(q[0], q[1])]; };
     return { f0: mk(A), f1: mk(B), ux0: ux(A), ux1: ux(B), dTE: [B.tx + (B.a - 1) * Ps[iT][0] - B.b * yT - (A.tx + (A.a - 1) * Ps[iT][0] - A.b * yT), uy(B)(Ps[iT][0], yT) - uy(A)(Ps[iT][0], yT)] };
+  }
+  // Dasselbe für stark geneigte Flächen (V-Leitwerk, G.at): jede Plattenseite bekommt ihre eigene untere Hülle. Längs linear
+  // von Nase/Endleiste auf Nase/Endleiste, Höhe = Unterschied der Hüllen; nahe den Enden (steile Hülle) der Wert von 3 %.
+  function faceMapsExact(G, p, zm, xs, Ep, y0, yLow, warn) {
+    const xa = xs[0], xb = xs[xs.length - 1], cl = x => clamp(x, xa + 0.03 * (xb - xa), xb - 0.03 * (xb - xa));
+    const faces = [-1, 1].map(sg => {
+      const P = G.at(zm + sg * p.t / 2); let a = Infinity, b = -Infinity; P.forEach(q => { if (q[0] < a) a = q[0]; if (q[0] > b) b = q[0]; });
+      a -= p.pad; b += p.pad; const k = (b - a) / (xb - xa), X = x => a + (clamp(x, xa, xb) - xa) * k + (x < xa ? x - xa : x > xb ? x - xb : 0);
+      const E = lowEnv(P, p.pad, xs.map(X)), v = xs.map((x, i) => E[i] - Ep[i]);
+      const at = x => { x = cl(x); let lo = 0, hi = xs.length - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (xs[m] <= x) lo = m; else hi = m; } return v[lo] + (v[hi] - v[lo]) * (x - xs[lo]) / (xs[hi] - xs[lo] || 1); };
+      return { ux: x => X(x) - x, at };
+    });
+    let D = 0; faces.forEach(f => xs.forEach(x => { D = Math.max(D, Math.abs(f.at(x))); }));
+    if (yLow - y0 < 1.2 * D + 0.5) warn(T('zu niedrig für die schräge Auflage – Höhe vergrößern.'));
+    const y1 = Math.max(yLow, y0 + 1.2 * D + 0.5), w = y => y <= y0 ? 0 : y >= y1 ? 1 : (y - y0) / (y1 - y0);
+    const mk = f => q => [q[0] + f.ux(q[0]), q[1] + w(q[1]) * f.at(q[0])];
+    return { f0: mk(faces[0]), f1: mk(faces[1]), ux0: faces[0].ux, ux1: faces[1].ux, dTE: [faces[1].ux(xb) - faces[0].ux(xb), faces[1].at(xb) - faces[0].at(xb)] };
   }
   // Trapezform: Einrückung unten vorne/hinten prüfen und wenn nötig begrenzen. Schräge vorne (xF, ysF) → (xF + iF, yB),
   // hinten (xR, ysR) → (xR − iR, yB); ys = Unterkante Hakenarm bzw. TAP_KEEP unter der Auflage. Unten bleiben mindestens
@@ -453,8 +473,8 @@
   }
   // z = Innenkante der Stütze ab Wurzel; die Plattendicke wächst nach außen (Mitte zm = z + t/2), damit der Abstand der
   // Innenkanten links–rechts (Maß zum Ausrichten auf dem Tisch) nicht von der Dicke abhängt
-  function standGeo(G, p, i, sW) {
-    const s = p.stands[i], warn = [], zMax = Math.max(0, G.L - p.t), z = Math.min(s.z, zMax), zm = z + p.t / 2, nm = T('Stütze') + ' ' + (i + 1);
+  function standGeo(G, p, i, sW, label) {
+    const s = p.stands[i], warn = [], zMax = Math.max(0, G.L - p.t), z = Math.min(s.z, zMax), zm = z + p.t / 2, nm = (label || T('Stütze')) + ' ' + (i + 1);
     if (s.z > zMax + 1e-6) warn.push(nm + ': ' + T('ragt über die Spitze der Tragfläche – nach innen gerückt.'));
     const P0 = profAt(G, zm), R = rotFn(p.alpha), P = P0.map(q => R(q[0] - G.xLE0, q[1] - G.yLE0));
     const sY = sW != null ? sW : wingLift(G, p).sW;
@@ -533,8 +553,9 @@
       if (p.liteSn > 0 && !lite.length) warn.push(nm + ': ' + T('Bei dieser Zahl der Streben bleibt kein Platz für Erleichterungslöcher – weniger Streben oder schmalere Stegbreite wählen.'));
     }
     // Seitenflächen folgen der Tragfläche über die Plattendicke (Anschlag parallel zur gepfeilten Endleiste, Auflage mit V-Form)
-    const fm = faceMaps(G, p, zm, sY, Ps, yB, yLow);
-    const mesh = prism(outer, lite.map(h => h.chains), p.t, fm);
+    const fm = G.at ? faceMapsExact(G, p, zm, xs, Ep, yB, yLow, m => warn.push(nm + ': ' + m)) : faceMaps(G, p, zm, sY, Ps, yB, yLow);
+    // x einrasten: fast gleiche Stützstellen fielen sonst nach der Abbildung oder beim Speichern (Float32) zusammen
+    const mesh = prism(snapX(outer), lite.map(h => snapX(h.chains)), p.t, fm);
     let foot = null;
     if (p.foot) {
       // Schlitz folgt den Stirnseiten der Stütze (parallel zu Nasen- bzw. Endleiste): Versatz linear über die Dicke (n = −t/2 … +t/2);
@@ -553,6 +574,7 @@
     return { ok: true, i, z, zm, sY, Ps, outer, mesh, foot, lite, litePct: areaOut > 0 ? 100 * liteA / areaOut : 0, xF, xR, xa, xb, yLow, xLow: xs[kL], capF, capR, hF, hR, stop, dTE: fm.dTE,
       tapF: iF, tapR: iR, xb0, xb1, lenB: xb1 - xb0, len: x1 - x0, x0, x1, hMax, xIn, yIn: yB, warn };
   }
+  const snapX = Q => { const f = Cn => dedupChain(Cn.map(q => [Math.round(q[0] * 1e5) / 1e5, q[1]])); return { bot: f(Q.bot), top: f(Q.top) }; };
   // aufeinanderfolgende gleiche Punkte einer Kette entfernen
   function dedupChain(Cn) { const o = []; Cn.forEach(p => { const l = o[o.length - 1]; if (!l || l[0] !== p[0] || l[1] !== p[1]) o.push(p); }); return o; }
 
@@ -827,10 +849,75 @@
   //  Gesamtmodell (Stützen, Schablone, Tragfläche in der Ansicht)
   // =====================================================================================
   // Welt Z (quer, ab Rumpfmitte) der Spannweite z = 0 der Tragfläche: Nase der Wurzel liegt am lichten Abstand vorne / 2
+  // Rumpf aus dem Reiter „Rumpf“ (Koordinaten dort: x nach hinten, y hoch, z quer): Anschlüsse und Netz mit allen Anformungen
+  let fusC = null;
+  // Nase der Tragflächenwurzel gegenüber dem Profil-Nullpunkt: der Reiter „Rumpf“ setzt den Nullpunkt an (xLE, yLE), hier ist die
+  // vorderste Stelle der Bezug (bei gewölbten Profilen einige Zehntel mm tiefer oder höher)
+  function noseOff() {
+    const s = App.wing && App.wing.stations && App.wing.stations[0]; if (!s || !s.pts || !s.pts.length) return [0, 0];
+    let a = s.pts[0]; s.pts.forEach(q => { if (q.x < a.x) a = q; }); return [a.x, (a.y + (s.yRise || 0)) * (ST().cfg.flipY ? -1 : 1)];
+  }
+  function fusGet() {
+    let A = null; try { A = window.RumpfPro && RumpfPro.api && RumpfPro.api(); } catch (e) { console.warn('Tragflächenständer: Rumpf', e); }
+    const m = A && A.model; if (!m || !m.mesh || !m.mesh.pos) return null;
+    if (!fusC || fusC.m !== m || fusC.mesh !== m.mesh) fusC = { m, mesh: m.mesh, low: new Map(), key: '', tris: null };
+    const w = m.wing || null, hl = m.fin && m.fin.hl, iW = w ? Math.atan(w.tanA) / D2R : 0, no = w ? rotFn(iW)(...noseOff()) : [0, 0];
+    return { A, m, c: fusC, w, iW, zf: w ? w.zf : 0, tail: m.vt ? 'vt' : hl ? 'hl' : '', vt: m.vt || null, hl: hl || null,
+      xr: w ? w.xLE + no[0] : A.x0 + 0.3 * (A.x1 - A.x0), yr: w ? w.yLE + no[1] : 0, warn: [] };
+  }
+  const fusMeshes = F => [F.m.mesh, F.m.boomMesh].filter(q => q && q.pos && q.idx);
+  // tiefster Punkt gegenüber dem Bezugspunkt (Tragflächennase) bei der Neigung tilt
+  function fusLow(F, tilt) {
+    const k = tilt + '|' + F.xr + '|' + F.yr; if (F.c.low.has(k)) return F.c.low.get(k);
+    const R = rotFn(tilt); let lo = Infinity; fusMeshes(F).forEach(M => { const q = M.pos; for (let i = 0; i < q.length; i += 3) { const y = R(q[i] - F.xr, q[i + 1] - F.yr)[1]; if (y < lo) lo = y; } });
+    F.c.low.set(k, lo); return lo;
+  }
+  // Werte wie eingestellt; mit „Alles aus dem Rumpf“ ersetzt durch die Lage der Anschlüsse am Rumpf. Bezug auf dem Tisch ist
+  // die Nase der Tragfläche bei z = 0 (X = 0, Höhe sW): dort setzt der Reiter „Rumpf“ die Tragfläche an die Rippenebene zf.
+  function eff(c, G) {
+    const p = params(c), want = p.fus || (c.view && c.view.fus === true); if (!want) return p;
+    const F = fusGet(); if (!F) { p.fus = false; p.fusErr = T('Kein Rumpf vorhanden – im Reiter „Rumpf“ anlegen.'); return p; }
+    if (!p.fus) { if (F.w) p.F = F; else p.fusErr = T('Der Rumpf lässt sich nicht zeigen: Im Reiter „Rumpf“ ist kein Tragflächenanschluss eingeschaltet.'); return p; }
+    p.F = F; F.linked = true; F.tilt = p.fusTilt; F.H = p.fusH - fusLow(F, F.tilt);
+    if (F.w) {
+      p.alpha = F.tilt + F.iW; p.sW0 = F.H;
+      if (G) {
+        p.dF = 2 * (F.zf + (rootSource(G).zL || 0));
+        const xs = profSeg(G.segs[0], 0).map(q => q[0]), ch = Math.max(...xs) - Math.min(...xs);
+        if (Math.abs(ch - F.w.chord) > 1) F.warn.push(T('Wurzeltiefe verschieden') + ': ' + T('Tragfläche') + ' ' + fmt(ch) + ' mm, ' + T('Anschluss am Rumpf') + ' ' + fmt(F.w.chord) + ' mm.');
+      }
+    } else if (G) F.warn.push(T('Im Reiter „Rumpf“ ist kein Tragflächenanschluss eingeschaltet: Die Tragfläche liegt nach den eigenen Werten, ihre Lage zum Rumpf stimmt nicht.'));
+    return p;
+  }
+  // Rumpf auf dem Tisch (Dreiecke für die Ansicht, zwischengespeichert)
+  function fusTris(F, withHl) {
+    const k = [F.tilt, F.H, F.xr, F.yr, withHl].join('|'); if (F.c.key === k && F.c.tris) return F.c.tris;
+    const R = rotFn(F.tilt), o = []; fusMeshes(F).concat([F.m.rudMesh, withHl ? F.m.hlwMesh : null].filter(q => q && q.pos && q.idx)).forEach(M => {
+      // nur für die Ansicht vergröbert (Punkte im Raster zusammengefasst, Lage bleibt auf der Fläche)
+      const n = M.pos.length / 3, P = new Array(n), id = new Int32Array(n), cell = new Map(), q = (F.A.x1 - F.A.x0 > 1500 ? 2 : 1.2);
+      for (let i = 0; i < n; i++) { const k = (Math.round(M.pos[3 * i] / q) * 8192 + Math.round(M.pos[3 * i + 1] / q)) * 8192 + Math.round(M.pos[3 * i + 2] / q), e = cell.get(k); if (e === undefined) { cell.set(k, i); id[i] = i; } else id[i] = e; }
+      for (let i = 0; i < n; i++) { if (id[i] !== i) continue; const r = R(M.pos[3 * i] - F.xr, M.pos[3 * i + 1] - F.yr); P[i] = [r[0], r[1] + F.H, M.pos[3 * i + 2]]; }
+      for (let i = 0; i < M.idx.length; i += 3) { const a = id[M.idx[i]], b = id[M.idx[i + 1]], d = id[M.idx[i + 2]]; if (a !== b && b !== d && a !== d) o.push([P[a], P[b], P[d]]); }
+    });
+    F.c.key = k; return (F.c.tris = o);
+  }
+  // Rumpf gegen Stützen und Grundplatten: Rumpfpunkte weiter außen als die Innenseite und unter der Oberkante = Kollision
+  function fusClash(M) {
+    const F = M.p.F, o = [], T0 = [], R = rotFn(F.tilt); if (!F) return o;
+    const add = (s, zi, nm) => { if (!s.ok) return; const top = s.outer.top; T0.push({ nm, x0: s.x0, x1: s.x1, z: zi + 0.05, top: x => { const v = valsAt(top, clamp(x, s.x0 + 1e-6, s.x1 - 1e-6)); return v.length ? Math.min(...v) : 0; } }); if (s.foot && !s.noFoot) T0.push({ nm, x0: s.foot.x0, x1: s.foot.x1, z: zi + s.zm - s.z - s.foot.W / 2, top: () => M.p.footT }); };
+    M.stands.forEach(s => add(s, M.Zw0 + s.z, T('Stütze') + ' ' + (s.i + 1)));
+    const V = M.vl; if (V && V.ok) { V.stands.forEach(s => add(V.base ? Object.assign({}, s, { noFoot: true }) : s, s.z, T('Leitwerksstütze') + ' ' + (s.i + 1))); if (V.base) T0.push({ nm: T('Gemeinsame Grundplatte'), x0: V.base.x0, x1: V.base.x1, z: -1, top: () => V.sp.footT }); }
+    if (M.jig && M.jig.ok) { const J = M.jig, d = tableRef(M).x + J.umin; T0.push({ nm: T('Grundplatte') + ' (' + T('Bohrschablone') + ')', x0: J.base.Xf + d, x1: J.base.Xr + d, z: -1, top: () => M.p.bT }); }
+    const hit = new Set(); fusMeshes(F).forEach(q => { const a = q.pos; for (let i = 0; i < a.length; i += 3) { const r = R(a[i] - F.xr, a[i + 1] - F.yr), y = r[1] + F.H, z = Math.abs(a[i + 2]); T0.forEach(t => { if (!hit.has(t.nm) && z > t.z && r[0] > t.x0 && r[0] < t.x1 && y < t.top(r[0]) - 0.05) hit.add(t.nm); }); } });
+    hit.forEach(n => o.push(n + ': ' + T('stößt an den Rumpf – weiter nach außen setzen oder den Rumpf höher legen.'))); return o;
+  }
   const zw0 = (p, src) => p.dF / 2 - ((src && src.zL) || 0);
   function build() {
-    const c = C(), p = params(c), G = geo();
-    if (!G) return { ok: false, msg: T('Keine Tragfläche im Tragflächendesign.'), p, stands: [], warn: [] };
+    const c = C(), G = geo(), p = eff(c, G), F = p.F;
+    const VL = window.StaenderVL && StaenderVL.on() ? StaenderVL : null;   // Stützen für ein V-Leitwerk (staender_vl.js)
+    const addVl = M => { if (F && !F.linked) { F.tilt = p.alpha - F.iW; F.H = M.sW != null ? M.sW : p.h; } if (VL) { try { M.vl = VL.build(M); } catch (e) { console.error(e); M.vl = { ok: false, stands: [], warn: [T('V-Leitwerk') + ': ' + (e && e.message ? e.message : e)] }; } }
+      if (p.fusErr) M.warn.push(p.fusErr); if (F) { M.warn.push(...F.warn); try { M.warn.push(...fusClash(M)); } catch (e) { console.warn('Tragflächenständer: Prüfung am Rumpf', e); } } return M; };
+    if (!G) return VL || F ? addVl({ ok: true, noWing: true, p, stands: [], jig: null, warn: [] }) : { ok: false, msg: T('Keine Tragfläche im Tragflächendesign.'), p, stands: [], warn: [] };
     const lift = wingLift(G, p), sW = lift.sW, Zw0 = zw0(p, lift.src);
     const stands = p.stands.map((s, i) => standGeo(G, p, i, sW));
     // Maß zum Ausrichten: Abstand der Innenkanten der linken und rechten Stütze (und der Fußplatten, die auf dem Tisch liegen)
@@ -838,10 +925,23 @@
     let jig = null;
     if (p.jig) { try { jig = jigGeo(G, p, sW, lift.src); } catch (e) { console.error(e); jig = { ok: false, warn: [T('Bohrschablone:') + ' ' + (e && e.message ? e.message : e)] }; } }
     const warn = []; stands.forEach(s => warn.push(...s.warn)); if (jig) warn.push(...jig.warn);
-    return { ok: true, p, G, sW, Zw0, lift, stands, jig, warn };
+    return addVl({ ok: true, p, G, sW, Zw0, lift, stands, jig, warn });
+  }
+  // Bezug der Tragfläche auf dem Tisch für Leitwerksstützen und Rumpfhelling: Anstellwinkel, Wurzelnase (x, Höhe)
+  // x0/h0 = Profil-Nullpunkt bei z = 0 ohne Einrückung der Wurzel: Bezugspunkt des Tragflächenanschlusses im Reiter „Rumpf“
+  function tableRef(M) {
+    if (!M) { const G = geo(); M = { p: eff(C(), G) }; if (G) { M.G = G; M.lift = wingLift(G, M.p); } }
+    const L = M.lift, G = M.G; if (!L || !G) { const h = M.p.sW0 != null ? M.p.sW0 : M.p.h; return { alpha: M.p.alpha, h, x: 0, x0: 0, h0: h, wing: false }; }
+    const no = rotFn(M.p.alpha)(...noseOff());
+    return { alpha: M.p.alpha, h: L.leRoot, x: rotFn(M.p.alpha)(L.src.xn - G.xLE0, L.src.yn - G.yLE0)[0], x0: -no[0], h0: L.sW - no[1], wing: true };
   }
   // Weltlage der Teile in der Ansicht
   function sceneParts(M) {
+    const vl = M.vl && window.StaenderVL ? StaenderVL.scene(M.vl) : [];
+    const F = M.p.F, fus = F && shown(vis(), 'fus') ? [{ grp: 'fus', tris: fusTris(F, !vl.length), col: [112, 128, 152] }] : [];
+    return (M.noWing ? [] : wingParts(M)).concat(vl, fus);
+  }
+  function wingParts(M) {
     const p = M.p, G = M.G, items = [], R = rotFn(p.alpha);
     const src = M.jig && M.jig.src ? M.jig.src : rootSource(G);
     const Nw = R(src.xn - G.xLE0, src.yn - G.yLE0), Zw0 = zw0(p, src);
@@ -964,8 +1064,9 @@
     M.stands.forEach(s => {
       if (!s.ok) return;
       const b = tag() + 'stuetze' + (s.i + 1) + '_z' + fmt(s.z).replace(',', '-');
-      list.push({ name: b + '.stl', tris: s.mesh.tris });   // liegt flach: x längs, y Höhe, z Dicke
-      if (s.foot) list.push({ name: b + '_fuss.stl', tris: s.foot.mesh.tris });
+      // liegt flach: x längs, y Höhe, z Dicke; die Seitenflächen folgen Pfeilung und V-Form → links und rechts sind Spiegelteile
+      list.push({ name: b + '_a.stl', tris: s.mesh.tris }, { name: b + '_b.stl', tris: mapTris(s.mesh.tris, q => [q[0], q[1], -q[2]], true) });
+      if (s.foot) list.push({ name: b + '_fuss_a.stl', tris: s.foot.mesh.tris }, { name: b + '_fuss_b.stl', tris: mapTris(s.foot.mesh.tris, q => [q[0], -q[1], q[2]], true) });
     });
     return lineUp(list);
   }
@@ -988,7 +1089,21 @@
     if (App.stlSaveMany) await App.stlSaveMany(list, 'svStl', { name });
     else if (App.download && App.stlBinary) for (const it of list) await App.download(it.name, App.stlBinary(it.v), 'model/stl', 'svStl');
   }
-  function exportStands() { const M = model(); if (!M.ok) { alert(M.msg); return; } saveList(standFiles(M), tag() + 'stuetzen.3mf'); }
+  // mehrere Teilelisten hintereinander aufs Druckbett (jede beginnt bei y = 0)
+  function stack(lists) {
+    let yo = 0; const o = [];
+    lists.forEach(L => { let hi = yo; (L || []).forEach(it => { const v = Float32Array.from(it.v); for (let i = 1; i < v.length; i += 3) { v[i] += yo; if (v[i] > hi) hi = v[i]; } o.push({ name: it.name, v }); }); if (L && L.length) yo = hi + 10; });
+    return o;
+  }
+  const vlFiles = M => M.vl && window.StaenderVL ? StaenderVL.files(M.vl) : [];
+  const hellingGeo = () => window.Rumpfhelling && Rumpfhelling.linkedGeo ? Rumpfhelling.linkedGeo() : null;   // nur wenn sie nach dem Ständer ausgerichtet ist
+  function allFiles(M) { const H = hellingGeo(); return stack([standFiles(M), vlFiles(M), jigFiles(M), H && window.Rumpfhelling ? Rumpfhelling.files(H) : []]); }
+  function exportEverything() { const M = model(); if (!M.ok) { alert(M.msg); return; } saveList(allFiles(M), tag() + 'staender_alles.3mf'); }
+  // eingeblendete Teile in der Lage auf dem Tisch (z nach oben), eine Datei
+  function assembly() { const V = vis(), tr = []; sceneItems.forEach(it => { if (shown(V, it.grp)) for (const t of yUpToZUp(it.tris)) tr.push(t); }); return tr; }
+  function exportAssembly() { const M = model(); if (!M.ok) { alert(M.msg); return; } if (!sceneItems.length) makeScene(); const t = assembly(); saveList(t.length ? [{ name: tag() + 'staender_zusammenbau.stl', v: toFloat(t) }] : [], tag() + 'staender_zusammenbau.3mf'); }
+  function exportStands() { const M = model(); if (!M.ok) { alert(M.msg); return; } saveList(stack([standFiles(M), vlFiles(M)]), tag() + 'stuetzen.3mf'); }
+  function exportVl() { const M = model(), L = M.ok && M.vl && window.StaenderVL ? StaenderVL.files(M.vl) : []; saveList(L, 'vleitwerk_stuetzen.3mf'); }
   function exportJig() {
     const M = model(); if (!M.ok) { alert(M.msg); return; }
     if (!M.jig || !M.jig.ok) { if (App.toast) App.toast(T('Keine Bohrschablone (in der Seitenleiste einschalten).')); return; }
@@ -1013,6 +1128,8 @@
       put('SCHABLONE_PLATTE', 5, boundaryLoops(J.mesh.tri2));
       put('SCHABLONE_GRUNDPLATTE', 4, boundaryLoops(J.base.parts.tri2));
     }
+    if (M.vl && window.StaenderVL) StaenderVL.layers(M.vl, put);
+    const H = hellingGeo(); if (H) H.sad.forEach(s => { put('HELLING_AUFLAGE_' + (s.i + 1), 3, boundaryLoops(s.mesh.tri2)); if (s.foot) put('HELLING_FUSS_' + (s.i + 1), 6, boundaryLoops(s.foot.mesh.tri2)); });
     return layers.length ? Dxf.write(layers, { precision: ST().cfg.precision != null ? ST().cfg.precision : 3 }) : null;
   }
   function exportDxf() {
@@ -1056,7 +1173,7 @@
     return v;
   }
   // Steckung ist eine Zusatzansicht: nur mit Häkchen (ohne Eintrag aus); die übrigen Teile ohne Eintrag sichtbar
-  const shown = (V, g) => g === 'stk' ? V.stk === true : V[g] !== false;
+  const shown = (V, g) => g === 'fus' ? (V.fus == null ? !!C().fus : V.fus) : g === 'stk' ? V.stk === true : V[g] !== false;
   let sceneItems = [], sceneBox = null;
   const boxOf = items => {
     const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
@@ -1103,14 +1220,15 @@
     if (!box) {
       box = document.createElement('span'); box.className = 'tfst-vis';
       box.style.cssText = 'display:inline-flex;gap:10px;align-items:center;margin:0 6px;font-size:12px;white-space:nowrap';
-      [['wing', 'Tragfläche', '#96a0b0'], ['stands', 'Stützen', '#e8964a'], ['dim', 'Abstand', DIM_COL], ['jig', 'Schablone', '#5aa9ff'], ['stk', 'Steckung', '#e24c5c']].forEach(([k, lab, col]) => {
+      [['wing', 'Tragfläche', '#96a0b0'], ['stands', 'Stützen', '#e8964a'], ['dim', 'Abstand', DIM_COL], ['jig', 'Schablone', '#5aa9ff'], ['stk', 'Steckung', '#e24c5c'], ['vl', 'Leitwerk', '#d6b048'], ['fus', 'Rumpf', '#708098']].forEach(([k, lab, col]) => {
         const l = document.createElement('label'); l.style.cssText = 'display:inline-flex;gap:4px;align-items:center;cursor:pointer'; l.dataset.k = k;
         if (k === 'stk') l.title = T('Steckung und Hülse aus „Steghöhen“ (Hülse dunkel, Steckung rot, durch den Rumpf durchgehend)');
         if (k === 'dim') l.title = T('Maß der Innenkanten von linker und rechter Stütze – zum Ausrichten auf dem Tisch');
         const cb = document.createElement('input'); cb.type = 'checkbox'; cb.dataset.k = k;
         const sw = document.createElement('span'); sw.style.cssText = 'display:inline-block;width:10px;height:10px;border-radius:2px;background:' + col;
         const tx = document.createElement('span'); tx.textContent = T(lab);
-        cb.onchange = () => { vis()[k] = cb.checked; fillScene(); draw(); };
+        cb.onchange = () => { vis()[k] = cb.checked; if (k === 'fus') refresh(); else { fillScene(); draw(); } };
+        if (k === 'fus') l.title = T('Rumpf mit allen Anformungen aus dem Reiter „Rumpf“, am Tragflächenanschluss angesetzt');
         l.append(cb, sw, tx); box.appendChild(l);
       });
       const h = bar.querySelector('.hint'); if (h) bar.insertBefore(box, h); else bar.appendChild(box);
@@ -1119,6 +1237,8 @@
     box.querySelectorAll('input').forEach(cb => { cb.checked = shown(V, cb.dataset.k); });
     // „Steckung“ nur anbieten, wenn „Steghöhen“ eine liefert
     const sl = box.querySelector('label[data-k="stk"]'); if (sl) sl.style.display = sceneItems.some(it => it.grp === 'stk') ? 'inline-flex' : 'none';
+    const fuL = box.querySelector('label[data-k="fus"]'); if (fuL) fuL.style.display = window.RumpfPro ? 'inline-flex' : 'none';
+    const vlL = box.querySelector('label[data-k="vl"]'); if (vlL) vlL.style.display = MODEL && MODEL.vl ? 'inline-flex' : 'none';
   }
   function glInit() {
     if (glTried || !cv) return; glTried = true;
@@ -1260,6 +1380,10 @@
         loops = boundaryLoops(S.mesh.tri2); prof = S.Ps;
         dims = fmt(S.len) + ' × ' + fmt(S.hMax) + ' mm · ' + T('tiefster Punkt') + ' ' + fmt(S.yLow) + ' mm';
       }
+    }
+    if (sel[0] === 'v' && MODEL.vl) {
+      const S = MODEL.vl.stands[parseInt(sel.slice(1), 10) || 0];
+      if (S && S.ok) { part = S; title = T('Leitwerksstütze') + ' ' + (S.i + 1) + ' · ' + T('Innenkanten') + ' ' + fmt(S.dIn) + ' mm'; loops = boundaryLoops(S.mesh.tri2); prof = S.Ps; dims = fmt(S.len) + ' × ' + fmt(S.hMax) + ' mm · ' + T('tiefster Punkt') + ' ' + fmt(S.yLow) + ' mm'; }
     }
     if (!part) return;
     // über der Knopfleiste (bricht bei schmalem Fenster in zwei Zeilen um)
@@ -1645,7 +1769,7 @@
     btn('tfstFront', () => setCam(Math.PI / 2, 0));
     btn('tfstSide', () => setCam(0, 0));
     btn('tfstTop', () => setCam(0, Math.PI / 2));
-    btn('tfstStl', () => exportStands());
+    btn('tfstAll', () => exportEverything()); btn('tfstStl', () => exportStands());
     btn('tfstJig', () => exportJig());
     btn('tfstDxf', () => exportDxf());
     btn('tfstMeas', () => setMeas(!meas.on));
@@ -1658,13 +1782,20 @@
   // =====================================================================================
   //  Info
   // =====================================================================================
+  function fusInfo(p) {
+    const F = p.F; if (!F || !F.linked) return '';
+    return '<br><b>' + T('Nach dem Rumpf ausgerichtet') + '</b>: ' + T('Rumpfachse gegen den Tisch') + ' ' + fmt2(F.tilt) + '°, ' + T('Rumpf tiefster Punkt') + ' ' + fmt(p.fusH) + ' mm'
+      + (F.w ? ', ' + T('Einstellwinkel der Tragfläche') + ' ' + fmt2(F.iW) + '°, ' + T('Wurzelrippe') + ' ' + fmt(F.zf) + ' mm ' + T('ab Rumpfmitte') : '');
+  }
   function infoHTML() {
     const el = document.getElementById('tfstInfo'); if (!el) return;
     const M = MODEL;
     if (!M || !M.ok) { el.innerHTML = '<b>' + T('Tragflächenständer') + '</b><br>' + (M && M.msg ? M.msg : T('Keine Tragfläche im Tragflächendesign.')); return; }
+    const p0 = M.p;
+    if (M.noWing) { el.innerHTML = '<b>' + T('Tragflächenständer') + '</b><br>' + T('Keine Tragfläche im Tragflächendesign.') + fusInfo(p0) + M.warn.map(w => '<br><span style="color:#ffb454">' + w + '</span>').join('') + (M.vl ? StaenderVL.info(M.vl) : ''); return; }
     const p = M.p, L = M.lift || {};
     let h = '<b>' + T('Tragflächenständer') + '</b> · ' + T('Anstellwinkel') + ' ' + fmt2(p.alpha) + '° · ' + T('An der Wurzel') + ': '
-      + T('Nasenleiste') + ' ' + fmt(L.leRoot != null ? L.leRoot : p.h) + ' mm, ' + T('tiefster Punkt') + ' ' + fmt(L.lowRoot != null ? L.lowRoot : p.h) + ' mm ' + T('über dem Tisch') + '<br>';
+      + T('Nasenleiste') + ' ' + fmt(L.leRoot != null ? L.leRoot : p.h) + ' mm, ' + T('tiefster Punkt') + ' ' + fmt(L.lowRoot != null ? L.lowRoot : p.h) + ' mm ' + T('über dem Tisch') + fusInfo(p) + '<br>';
     M.stands.forEach(s => {
       if (!s.ok) return;
       h += T('Stütze') + ' ' + (s.i + 1) + ' (z = ' + fmt(s.z) + ' mm, 2×): <b>' + T('Innenkanten links–rechts') + ' ' + fmt(s.dIn) + ' mm</b>'
@@ -1692,6 +1823,7 @@
         + ': ' + T('Außenseite versetzt um') + ' ' + fmt2(J.shU) + ' mm ' + T('längs') + ', ' + fmt2(J.shY) + ' mm ' + T('hoch');
     }
     M.warn.forEach(w => { h += '<br><span style="color:#ffb454">' + w + '</span>'; });
+    if (M.vl) h += StaenderVL.info(M.vl);
     el.innerHTML = h;
   }
 
@@ -1709,7 +1841,7 @@
   function tfstSidebar(side) {
     const { grp, hint, numRow, boolRow, selectRow, subhead } = App;
     if (!grp || !numRow) return;
-    const c = C(), p = params(c), G = geo(), src0 = G ? rootSource(G) : null;
+    const c = C(), G = geo(), p = eff(c, G), src0 = G ? rootSource(G) : null;
     const RD = () => { if (ST().activeTab === TAB) refresh(); };
     const RB = () => { if (App.buildSidebar) App.buildSidebar(); RD(); };
     const N = (body, label, key, o) => numRow(body, label, () => c[key], v => { c[key] = v; RD(); }, Object.assign({ step: 1, norender: true }, o || {}));
@@ -1724,11 +1856,24 @@
     // ---- Lage ----
     const g1 = grp('Lage der Tragfläche', true, TAB, { key: 'tfstPos' });
     hint(g1.body, 'Anstellwinkel und Höhe gelten für Stützen und Bohrschablone. Die Profile kommen aus dem Tragflächendesign (Schnitt in Flugrichtung mit Schränkung und V-Form), bei mehreren Tragflächen aus der aktiven.');
+    const LK = p.fus;
+    if (window.RumpfPro) {
+      boolRow(g1.body, 'Alles aus dem Rumpf übernehmen', () => !!c.fus, v => { c.fus = v; if (v) { vis().fus = true; if (window.StaenderVL) StaenderVL.linkOn(); } RB(); },
+        'Anstellwinkel, Höhe und Abstand der Tragflächenwurzel sowie Lage, V-Winkel und Einstellwinkel des Leitwerks kommen laufend aus den Anschlüssen (Anformungen) im Reiter „Rumpf“. Alle Stützen und die Bohrschablone richten sich danach. Die eigenen Werte bleiben gespeichert und gelten nach dem Ausschalten wieder.');
+      if (p.fusErr) hint(g1.body, p.fusErr);
+    }
+    if (LK) {
+      N(g1.body, 'Rumpfachse gegen den Tisch (°)', 'fusTilt', { step: 0.1, min: -20, max: 20, hint: '0 = Rumpfachse waagrecht, + = Rumpfnase hoch. Einstellwinkel und EWD bleiben dabei gleich.' });
+      N(g1.body, 'Tiefster Punkt des Rumpfs über dem Tisch (mm)', 'fusH', { step: 5, min: 0, hint: window.Rumpfhelling ? 'Platz unter dem Rumpf, z. B. für die Rumpfhelling und die Grundplatten.' : 'Platz unter dem Rumpf, z. B. für die Grundplatten.' });
+    }
+    if (!LK || !p.F || !p.F.w) {
     N(g1.body, 'Anstellwinkel (°)', 'alpha', { step: 0.1, hint: 'Winkel der Wurzelsehne gegen die Tischplatte, + = Nase hoch.' });
     if (c.hRef === 'root') c.hRef = 'le';   // alter Wert: Nasenleiste der Wurzel
     SEL(g1.body, 'Höhe bezogen auf', [['le', 'Nasenleiste an der Wurzel'], ['low', 'Tiefster Punkt der Wurzel']], 'hRef', true,
       'Die Höhe gilt innen an der Wurzel (bei schräger Wurzel an der Wurzelrippe). Jede Stütze passt ihre Höhe ihrer Lage in Spannweitenrichtung an (V-Form, Schränkung), die Bohrschablone deckt sich mit der Wurzel.');
     N(g1.body, p.hRef === 'le' ? 'Höhe der Nasenleiste an der Wurzel über dem Tisch (mm)' : 'Höhe des tiefsten Punkts der Wurzel über dem Tisch (mm)', 'h', { step: 1, min: 0 });
+    }
+    const dLk = LK && p.F && p.F.w;   // Abstand der Wurzel aus der Rippenebene am Rumpf
 
     // ---- Stützen ----
     const g2 = grp('Stützen', true, TAB, { key: 'tfstStands' });
@@ -1742,7 +1887,7 @@
         Object.assign({}, NE, { min: 0, hint: i ? undefined : 'Zum Ausrichten auf dem Tisch: so weit stehen die Innenseiten der linken und rechten Stütze auseinander (Rumpfmitte = Mitte). Eingabe verschiebt die Stütze.' }));
     });
     if (G) hint(g2.body, T('Spannweite dieser Tragfläche') + ': ' + fmt(G.L) + ' mm');
-    if (!p.jig) numRow(g2.body, 'Lichter Abstand vorne (Rumpfbreite an der Nasenleiste, mm)', () => c.dF, v => { c.dF = v; RB(); },
+    if (!p.jig && !dLk) numRow(g2.body, 'Lichter Abstand vorne (Rumpfbreite an der Nasenleiste, mm)', () => c.dF, v => { c.dF = v; RB(); },
       { step: 1, min: 0, norender: true, enter: true, hint: 'Lage der Tragflächenwurzel quer zum Rumpf; bestimmt mit der Lage der Stützen den Abstand der Innenkanten.' });
     button(g2.body, '+ Stütze', () => { const l = c.stands[c.stands.length - 1]; c.stands.push({ z: Math.round(l ? (+l.z || 0) + 200 : 100) }); RB(); });
     if (c.stands.length) button(g2.body, 'Letzte Stütze entfernen', () => { c.stands.pop(); if (c.sel === 's' + c.stands.length) c.sel = c.stands.length ? 's0' : 'jig'; RB(); });
@@ -1804,7 +1949,7 @@
           : 'Um so viel rücken Nase und Endleiste der Wurzel nach außen; verschieden = schräg (z. B. Rumpf mit Einschnürung). Winkel: + = Endleiste bleibt, − = Nase bleibt.');
       }
       // baut die Seitenleiste neu: der Abstand der Innenkanten der Stützen hängt davon ab
-      numRow(g5.body, 'Lichter Abstand vorne (mm)', () => c.dF, v => { c.dF = v; RB(); }, { step: 1, min: 0, norender: true, enter: true, hint: 'Innen zwischen den Platten an der Nasenleiste = Rumpfbreite dort.' });
+      if (dLk) hint(g5.body, T('Lichter Abstand vorne aus dem Rumpf') + ': ' + fmt(p.dF) + ' mm'); else numRow(g5.body, 'Lichter Abstand vorne (mm)', () => c.dF, v => { c.dF = v; RB(); }, { step: 1, min: 0, norender: true, enter: true, hint: 'Innen zwischen den Platten an der Nasenleiste = Rumpfbreite dort.' });
       BOOL(g5.body, 'Abstand hinten aus der Schräge', 'dRAuto', true, 'Hinten = vorne + 2 × (Endleiste eingerückt − Nase eingerückt): Die Platten stehen genau wie die schräge Wurzel. Aus = Abstand hinten frei.');
       if (!p.dRAuto) N(g5.body, 'Lichter Abstand hinten (mm)', 'dR', { step: 1, min: 0, hint: 'Innen zwischen den Platten an der Endleiste.' });
       else if (src) hint(g5.body, T('Abstand hinten') + ': ' + fmt(Math.max(0, p.dF + 2 * (src.zT - src.zL))) + ' mm');
@@ -1853,19 +1998,37 @@
       N(gL.body, 'Eckenradius (mm)', 'liteR', { step: 0.5, min: 0, hint: 'Gerundete Ecken mindern Kerbspannungen und drucken sauberer.' });
     }
 
+    // ---- V-Leitwerk (staender_vl.js) ----
+    const gV = window.StaenderVL ? StaenderVL.sidebar(TAB, { RD, RB, button, save: exportVl }) : null;
+
     // ---- Ansicht und Export ----
     const g6 = grp('Ansicht und Export', false, TAB, { key: 'tfstOut' });
     BOOL(g6.body, 'Zeichnung unten links', 'showInset', false);
     const opts = c.stands.map((s, i) => ['s' + i, T('Stütze') + ' ' + (i + 1)]); if (p.jig) opts.push(['jig', 'Bohrschablone']);
+    if (window.StaenderVL && StaenderVL.on()) ST().cfg.vtStand.st.forEach((s, i) => opts.push(['v' + i, T('Leitwerksstütze') + ' ' + (i + 1)]));
     if (opts.length) { if (!opts.some(o => o[0] === c.sel)) c.sel = opts[0][0]; SEL(g6.body, 'Teil in der Zeichnung', opts, 'sel', false); }
-    button(g6.body, 'Stützen als STL …', () => exportStands(), 'Jede Stütze flach liegend (für den 3D-Druck ohne Stützstruktur), dazu die Fußplatten. Je Stütze zwei drucken (links und rechts).');
+    button(g6.body, 'Alles als STL / 3MF …', () => exportEverything(), window.Rumpfhelling ? 'Alle Druckteile in richtiger Stückzahl: Stützen für Tragfläche und Leitwerk, Fuß- und Grundplatten und Bohrschablone, dazu die Rumpfhelling, wenn sie nach dem Tragflächenständer ausgerichtet ist. Als 3MF eine einzige Datei.'
+      : 'Alle Druckteile in richtiger Stückzahl: Stützen für Tragfläche und Leitwerk, Fuß- und Grundplatten und Bohrschablone. Als 3MF eine einzige Datei.');
+    button(g6.body, 'Zusammenbau als STL …', () => exportAssembly(), 'Alles, was in der Ansicht eingeblendet ist (auch Rumpf, Tragfläche und Leitwerk), in der Lage auf dem Tisch als eine STL-Datei. Zum Prüfen in einem CAD-Programm, nicht zum Drucken.');
+    button(g6.body, 'Stützen als STL …', () => exportStands(), 'Alle Stützen für Tragfläche und Leitwerk flach liegend (für den 3D-Druck ohne Stützstruktur), dazu die Fuß- und Grundplatten. Links und rechts sind Spiegelteile (a / b), jede Datei einmal drucken.');
     if (p.jig) button(g6.body, 'Bohrschablone als STL …', () => exportJig());
     button(g6.body, 'Konturen als DXF …', () => exportDxf(), 'Alle Umrisse (Stützen, Fußplatten, Schablonenplatte, Grundplatte) zum Lasern oder Fräsen; je Teil eine Ebene.');
     if (App.cadImportDxfText) button(g6.body, 'In CAD übernehmen', () => toCad(), 'Die Konturen in den Reiter „CAD-Bearbeitung“ laden (ersetzt dessen Inhalt nach Rückfrage).');
-    [g1, g2, g3, g4, g5, gL, g6].forEach(g => side.appendChild(g.g));   // jede neue Gruppe hier eintragen, sonst erscheint sie nicht
+    [g1, g2, g3, g4, gV, g5, gL, g6].filter(Boolean).forEach(g => side.appendChild(g.g));   // jede neue Gruppe hier eintragen, sonst erscheint sie nicht
   }
 
   App.tfstSidebar = tfstSidebar;
-  window.Staender = { show, refresh, resize, _test: { build, params, DEF, geo, standGeo, jigGeo, prism, checkMesh, envChains, valsAt, lowEnv, standFiles, jigFiles, dxfText, sceneParts, rootSource, boundaryLoops, skewPlane, setSkewAngle, liteHoles, wingLift, faceMaps, pickSurface, stkList, measClick, scr: q => scr(q), setMeas, meas, measCalc, pivot: () => pivot,
+  // Grundriss der Stützen auf dem Tisch (x längs wie tableRef, z quer) für den Lageplan der Rumpfhelling
+  function plan() {
+    const M = build(), o = []; if (!M.ok) return o;
+    const add = (kind, s, zm) => { if (!s.ok || !s.foot) return; [1, -1].forEach(k => o.push({ kind, x0: s.foot.x0, x1: s.foot.x1, z0: k * zm - s.foot.W / 2, z1: k * zm + s.foot.W / 2 })); };
+    M.stands.forEach(s => add('wing', s, M.Zw0 + s.zm));
+    if (M.jig && M.jig.ok) { const J = M.jig, d = tableRef(M).x + J.umin; o.push({ kind: 'jig', x0: J.base.Xf + d, x1: J.base.Xr + d, z0: -J.base.W / 2, z1: J.base.W / 2 }); }
+    if (M.vl && M.vl.ok) { const b = M.vl.base; if (b) o.push({ kind: 'tail', x0: b.x0, x1: b.x1, z0: -b.HW, z1: b.HW }); else M.vl.stands.forEach(s => add('tail', s, s.zm)); }
+    return o;
+  }
+  // Werkzeuge für staender_vl.js und helling.js
+  const kit = { geo, profSeg, vcut, prism, mapTris, lineUp, boundaryLoops, snapX, liteHoles, rimBelow, envChains, valsAt, dedupChain, standGeo, checkMesh, saveList };
+  window.Staender = { show, refresh, resize, kit, tableRef, plan, noseOff, link: () => { const p = eff(C(), geo()); return p.fus ? p.F : null; }, _test: { eff, allFiles, assembly, fusClash, fusTris, build, params, DEF, geo, standGeo, jigGeo, prism, checkMesh, envChains, valsAt, lowEnv, standFiles, jigFiles, dxfText, sceneParts, rootSource, boundaryLoops, skewPlane, setSkewAngle, liteHoles, wingLift, faceMaps, pickSurface, stkList, measClick, scr: q => scr(q), setMeas, meas, measCalc, pivot: () => pivot,
     look: (pt, yaw, pitch, zoom) => { pivot = pt; Object.assign(cam, { yaw, pitch, zoom, px: 0, py: 0 }); draw(); } } };
 })();

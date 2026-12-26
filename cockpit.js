@@ -1676,7 +1676,7 @@
     }
     return buf;
   }
-  function base() { return ((state.projectName || 'cockpit').replace(/[^\w\-]+/g, '_')) || 'cockpit'; }
+  function base() { return (((state.projectName || 'cockpit').replace(/[^\w\-]+/g, '_')) || 'cockpit') + (window.RumpfPro && RumpfPro.canopyTypes ? RumpfPro.canopyTypes.file() : ''); }
   function saveFile(name, data, mime, which) {
     if (typeof App.download === 'function') App.download(name, data, mime, which);
     else if (App.anchorDownload) App.anchorDownload(name, data, mime);
@@ -2457,6 +2457,7 @@
     const srcs = [['rpro', 'Reiter „Rumpf"']]; if (window.StlBody) srcs.push(['stl', 'eigenes STL-Modell']); srcs.push(['none', 'ohne Rumpf']);
     if (!window.RumpfPro && c.from === 'rpro') c.from = window.StlBody ? 'stl' : 'none';
     selectRow(g0.body, 'Rumpf aus', srcs.filter(s => s[0] !== 'rpro' || window.RumpfPro), () => c.from, v => { c.from = v; RB(); });
+    if (c.from === 'rpro' && window.RumpfPro && RumpfPro.canopyTypes) RumpfPro.canopyTypes.row(g0.body, RB);
     if (c.from === 'stl' && window.StlBody && StlBody.rows) StlBody.rows(g0.body, RB);
     selectRow(g0.body, 'Vorlage (Segler-Typ)', [['', '— eigene Einstellung —']].concat(Object.keys(PRESETS).map(k => [k, PRESETS[k].name])), () => c.preset || '', v => { if (v) applyPreset(v); else c.preset = ''; RB(); },
       'Anhaltswerte, aus Fotos geschätzt: Brettform, Neigung, ob der Pilz am Haubenrahmen sitzt (schwenkt mit der Haube) oder fest im Rumpf, und die Instrumentenbelegung. Die Maße passen sich weiter an den Rumpf an — mit Fotos/Dreiseitenansicht des Vorbilds abgleichen.');

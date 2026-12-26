@@ -4,7 +4,7 @@
 (function () {
   'use strict';
   const App = (window.App = window.App || {});
-  const { dashFor, state } = App;
+  const { T, dashFor, state } = App;
   // ---------- Holmausschnitte in den Schnittpfad einrechnen -----------
   // Fügt je Holm einen synchronen „Abstecher" in die geschlossene Rippenbahn ein:
   // von der Oberfläche über einen Anfahr-Schlitz in die Tasche, einmal um die
@@ -178,7 +178,23 @@
   function sparModeOf(sp) {
     if (isPocket(sp)) return 'during';
     const m = sp.cutMode || state.cfg.sparCutMode || 'during';
+    if (m === 'auto') return App.sparAutoMode ? App.sparAutoMode(sp) : (sparAllowedModes(sp)[0] || 'none');
+    // Auslaufender Schlitz: nie in der Profilbahn; durch die Unterschale erst nach dem ganzen Schnitt.
+    if (sparRunOutOn(sp) && (m === 'during' || sparRunLow(sp))) return 'after';
     return (m === 'after' || m === 'afterTop') ? m : 'during';
+  }
+  /* Schnittzeitpunkte, die „Automatisch" (sp.cutMode 'auto') wählen darf: nur Abläufe, die
+   * weder das Profil verfälschen noch einen Hilfsschnitt durch den Kern brauchen noch ein
+   * Ruder abtrennen. Leer = keiner. „Während" nur bei proportionaler Lage (sonst fährt der
+   * Draht quer durch den Kern zum Holm, s. applySparCuts). */
+  function sparAllowedModes(sp) {
+    if (isPocket(sp) || isXHinge(sp)) return ['during'];
+    if (sparRunOutOn(sp)) return sparRunLow(sp) ? ['after'] : ['after', 'afterTop'];
+    // Von oben nur, wenn der Draht dabei nicht durch den ganzen Kern muss.
+    const flip = !!state.cfg.flipY;
+    const fromTop = sp.shape === 'hinge' ? !hingeOpensDown(sp)
+      : !(sp.shape === 'trapez' && ((sp.baseRef === 'bottom' && !flip) || (sp.baseRef === 'top' && flip)));
+    return (sparProportional(sp) ? ['during'] : []).concat(fromTop ? ['after', 'afterTop'] : []);
   }
   // Altstände: globales sparCutMode 'only' -> Schalter „nur Holmausschnitte";
   // 'after'/'afterTop' -> in alle Loch-Holme ohne eigenen Wert übernehmen.
@@ -1147,6 +1163,173 @@
     const s = surfaceAtX(sparCoreOf(pts, a, 'root') || pts, leX + sparFromLE(sp, a, 'root')); if (!s) return null;
     return (s.top + s.bot) / 2 + (pts.flipY ? -1 : 1) * (sp.yOff || 0);
   }
+  /* ===== Gerader Holmschlitz, der aus der Nase läuft (sp.runOut) =====
+   * Ein Schlitz quer zur Flugrichtung (flightPar) verlässt bei starker Pfeilung das
+   * Profil an der Nase. Der Draht ist gerade: er läuft innen durch den Schlitz und
+   * außen VOR der Nase vorbei. Schlitzboden und Mündung sind daher je EINE Gerade über
+   * die Spannweite, festgelegt an der Wurzel und dort, wo die Vorderwand die Nase
+   * erreicht (zE); bis zur Außenrippe werden sie verlängert. Nur Trapez mit Basis an
+   * Ober-/Unterseite, nur als eigener Schnitt (nie in der Profilbahn). */
+  function sparRunOutOn(sp) {
+    return !!(sp && sp.runOut && sp.shape === 'trapez' && sp.flightPar && (sp.baseRef === 'bottom' || sp.baseRef === 'top'));
+  }
+  // Kernrippe an der Stelle t (0..1) des Segments k in Design-Lage (nicht kopfüber).
+  function runRib(k, t) {
+    const c = App.wing.cuts[k]; if (!c) return null;
+    const get = w => { const p = c[w].pts, q = p.flipY ? mirY(p) : p; return { p: q, c: sparCoreOf(q, k, w) || q }; };
+    const R = get('root'), Q = get('tip');
+    const mix = (a, b) => (t <= 0 ? a : t >= 1 ? b : a.map((p, i) => ({ x: p.x + (b[i].x - p.x) * t, y: p.y + (b[i].y - p.y) * t })));
+    if (R.p.length !== Q.p.length || R.c.length !== Q.c.length) return null;
+    const pts = mix(R.p, Q.p);
+    let n = pts[0]; for (const p of pts) if (p.x < n.x) n = p;
+    return { pts, core: mix(R.c, Q.c), nose: n };
+  }
+  // Geraden des Schlitzes: { z0, zE, zX, w, s, floor(z), mouth(z) } oder null (kein Austritt).
+  function sparRunOut(sp) {
+    if (!sparRunOutOn(sp) || !App.wing || !App.wing.cuts || !App.wing.stations) return null;
+    const [a, b] = sparRange(sp), z0 = stationZ(a);
+    const r0 = runRib(a, 0); if (!r0) return null;
+    const own = sparOwnFromLE(sp, segRibChord(a, 'root'), 'root'), x0 = stationLE(a) + own;
+    const s0 = surfaceAtX(r0.core, r0.nose.x + own); if (!s0) return null;
+    const u = sp.sizeMode === 'mm' ? 1 : (s0.top - s0.bot) / 100, w = Math.max(0.1, (sp.w || 0) * u), h0 = Math.max(0.1, (sp.h || 0) * u);
+    // Stelle, an der der Nasenabstand der Schlitzmitte auf v fällt.
+    const find = v => {
+      for (let k = a; k <= b; k++) {
+        const f0 = x0 - stationLE(k), f1 = x0 - stationLE(k + 1);
+        if (f0 > v && f1 <= v) { const t = (f0 - v) / (f0 - f1); return { k, t, z: stationZ(k) + (stationZ(k + 1) - stationZ(k)) * t }; }
+      }
+      return null;
+    };
+    // Erreicht der Schlitz die Nase nicht, gilt die Außenrippe des Bereichs als Ende.
+    const E = find(w / 2 + 1) || { k: b, t: 1, z: stationZ(b + 1) };
+    const X = find(-w / 2), rE = runRib(E.k, E.t); if (!rE) return null;
+    const side = sp.baseRef === 'top' ? 'top' : 'bot', s = side === 'top' ? -1 : 1;
+    const sE = surfaceAtX(rE.core, rE.nose.x + x0 - (stationLE(E.k) + (stationLE(E.k + 1) - stationLE(E.k)) * E.t)); if (!sE) return null;
+    const hE = sp.sizeTip && sp.hTip != null ? Math.max(0.1, sp.hTip * u) : h0;
+    const dz = (E.z - z0) || 1, ln = (p, q) => z => p + (q - p) * (z - z0) / dz;
+    const surfLn = ln(s0[side], sE[side]), floor = ln(s0[side] + s * h0, sE[side] + s * hE);
+    // Mündung überall außerhalb des Profils (die Oberfläche ist zwischen den Stützstellen
+    // nicht gerade) und um den Abbrand weiter draußen, damit der Schlitz offen ist.
+    // Nebenbei: größte Schlitztiefe und kleinste Restwand über dem Schlitzboden.
+    let out = 0, dMax = 0, rest = Infinity; const N = 24, oth = side === 'top' ? 'bot' : 'top';
+    for (let i = 0; i <= N; i++) {
+      const z = z0 + (E.z - z0) * i / N;
+      let k = a; while (k < b && stationZ(k + 1) < z) k++;
+      const t = Math.max(0, Math.min(1, (z - stationZ(k)) / ((stationZ(k + 1) - stationZ(k)) || 1))), r = runRib(k, t); if (!r) continue;
+      const xc = r.nose.x + x0 - (stationLE(k) + (stationLE(k + 1) - stationLE(k)) * t);
+      for (const dx of [-w / 2, 0, w / 2]) { const q = surfaceAtX(r.core, xc + dx); if (!q) continue; out = Math.max(out, s * (surfLn(z) - q[side])); if (!dx) { rest = Math.min(rest, s * (q[oth] - floor(z))); dMax = Math.max(dMax, s * (floor(z) - q[side])); } }
+    }
+    const m = s * (out + 1 + Math.abs(App.currentKerf() || 0));
+    return { a, b, z0, zE: E.z, zX: X ? X.z : stationZ(b + 1), exit: !!X, x0, w, s, dMax, rest, floor, mouth: z => surfLn(z) - m };
+  }
+  // Spannweitenlage der Rippe (pts, Nasenabstand fromLE): bekannte Schnittrippe direkt,
+  // sonst (Rippendesigner, CAD) über den Nasenabstand zurückgerechnet.
+  function runRibZ(R, pts, fromLE) {
+    for (let k = R.a; k <= R.b; k++) {
+      const c = App.wing.cuts[k]; if (!c) continue;
+      if (c.root.pts === pts) return stationZ(k);
+      if (c.tip.pts === pts) return stationZ(k + 1);
+    }
+    for (let k = R.a; k <= R.b; k++) {
+      const f0 = R.x0 - stationLE(k), f1 = R.x0 - stationLE(k + 1);
+      if (fromLE > Math.max(f0, f1) + 1e-6 || fromLE < Math.min(f0, f1) - 1e-6) continue;
+      const t = Math.abs(f0 - f1) > 1e-9 ? (f0 - fromLE) / (f0 - f1) : 0;
+      return stationZ(k) + (stationZ(k + 1) - stationZ(k)) * t;
+    }
+    return null;
+  }
+  /* Schlitz auf einer Rippe (Design-Lage). wire = Drahtrechteck samt Mündung, auch vor
+   * der Nase; sonst wahre Schlitztiefe { h } am Profil (null = Rippe ohne Schlitz). */
+  function runOutRib(R, z, pts, core, fromLE, wire) {
+    const P = core || pts; let n = pts[0]; for (const p of pts) if (p.x < n.x) n = p;
+    let k = R.a; while (k < R.b && stationZ(k + 1) < z - 1e-6) k++;
+    const r = runRib(k, Math.max(0, Math.min(1, (z - stationZ(k)) / ((stationZ(k + 1) - stationZ(k)) || 1)))); if (!r) return null;
+    // Höhenlage dieser Rippe gegenüber der Schnittrippe (Ansichten ohne V-Form).
+    const side = R.s < 0 ? 'top' : 'bot', q = surfaceAtX(P, n.x + fromLE), q0 = surfaceAtX(r.core, r.nose.x + fromLE);
+    const dy = q && q0 ? q[side] - q0[side] : n.y - r.nose.y, xc = n.x + fromLE;
+    if (!wire) return q && fromLE > 0 ? { h: Math.max(0.1, R.s * (R.floor(z) + dy - q[side])) } : null;
+    const yM = R.mouth(z) + dy, yF = R.floor(z) + dy, a = xc - R.w / 2, b = xc + R.w / 2;
+    const poly = [{ x: a, y: yM }, { x: b, y: yM }, { x: b, y: yF }, { x: a, y: yF }];
+    poly.noClamp = true;
+    return { poly, lead: [{ x: xc, y: yM }, { x: xc, y: yM - R.s }], xc, yc: (yM + yF) / 2 };
+  }
+  /* Ende des Schlitzes im Segment k (für Ansichten): null = kein auslaufender Holm,
+   * sonst { f, g } mit f = Anteil des Segments (≤ 0: hier kein Schlitz) und g = Umriss dort. */
+  function sparRunEnd(sp, k) {
+    const R = sparRunOut(sp); if (!R) return null;
+    const f = (R.zE - stationZ(k)) / ((stationZ(k + 1) - stationZ(k)) || 1);
+    if (f <= 0 || f >= 1) return { f: Math.max(0, Math.min(1, f)), g: null };
+    const r = runRib(k, f), F = App.wing.cuts[k].root.pts.flipY; if (!r) return { f, g: null };
+    const m = p => { const o = F ? mirY(p) : p; if (F) o.flipY = true; return o; };
+    return { f, g: sparOnProfile(Object.assign({}, sp, { _z: R.zE }), m(r.pts), null, R.w / 2 + 1, null, 'tip', m(r.core)) };
+  }
+  // Auslaufender Schlitz, dessen offene Seite an der Maschine UNTEN liegt: Anfahrt durch die Unterschale.
+  function sparRunLow(sp) { return sparRunOutOn(sp) && (sp.baseRef === 'bottom') !== !!state.cfg.flipY; }
+  /* Fahrhöhe (Rippen-Y, waagrecht) durch die Unterschale: mittig zwischen tiefstem Punkt
+   * des Kerns und Blockunterkante, höchstens 10 mm unter dem Kern. Waagrecht unter dem
+   * tiefsten Punkt BEIDER Rippen heißt: über die ganze Spannweite frei vom Profil.
+   * -> { y } oder { err } (Unterschale zu dünn, Stapel, Kern vorne/hinten geteilt). */
+  function sparLowTravel(cut, segIdx) {
+    const seg = state.segments[segIdx], c = state.cfg;
+    if (seg && seg.splitOn && !c.coreStegeOn) return { err: T('Schlitz von unten: nicht zusammen mit „Kern vorne/hinten teilen“ möglich.') };
+    if ((+c.stackCount || 1) > 1) return { err: T('Schlitz von unten: nicht möglich, wenn mehrere Kerne gestapelt sind.') };
+    const lo = pts => pts.reduce((m, p) => Math.min(m, p.y), Infinity), ck = App.cutKerf(cut.root.chord, cut.tip.chord);
+    const k = Math.max(ck.root, ck.tip), yLow = Math.min(lo(cut.root.pts), lo(cut.tip.pts)) - k / 2;
+    const yBu = App.blockOrigin(cut, seg).y + (+c.blockY || 0), gap = yLow - yBu, need = k + 3;
+    if (gap < need) return { err: T('Schlitz von unten: Unterschale zu dünn. Frei unter dem Kern (mm): ') + Math.max(0, gap).toFixed(1) + T(', nötig: ') + need.toFixed(1) + T('. Block höher wählen oder den Kern im Block höher legen.') };
+    return { y: yLow - Math.min(gap / 2, 10), gap };
+  }
+  /* Scharnierausschnitt, der sich an der Maschine nach UNTEN öffnet, aber als eigener
+   * Schnitt von oben angefahren würde: der Draht liefe durch die Scharnierseite und
+   * trennte das Ruder ab. (Durchgehender Schlitz: gewollt; X-Spalt: immer in der Profilbahn.) */
+  function sparHingeSevers(sp) {
+    if (!sp || sp.shape !== 'hinge' || sp.hingeForm === 'slot' || isXHinge(sp)) return false;
+    if (sparModeOf(sp) === 'during' && !state.cfg.sparOnly) return false;
+    return hingeOpensDown(sp);
+  }
+  // Scharnierfuge öffnet sich an der Maschine nach unten (durchgehender Schlitz/X-Spalt: nie).
+  function hingeOpensDown(sp) {
+    if (!sp || sp.shape !== 'hinge' || sp.hingeForm === 'slot' || isXHinge(sp)) return false;
+    const sg = state.segments[sparRange(sp)[0]], at = sp.hingeAt || 'line';
+    const side = at === 'midUp' ? 'bottom' : at === 'midDn' ? 'top' : ((sg && sg.hingeSide) || 'top');
+    return (side === 'top') !== !!state.cfg.flipY;   // Scharnier oben = Fuge öffnet nach unten
+  }
+  /* Holme, die der Schnitt des Segments nicht ausführen kann -> [{ sp, i, msg }].
+   * Für Warnungen in Seitenleiste, Profilansicht und G-Code. */
+  function sparCutIssues(segIdx) {
+    const out = [], cut = App.wing && App.wing.cuts && App.wing.cuts[segIdx];
+    if (!state.cfg.sparCut || !cut) return out;
+    (state.spars || []).forEach((sp, i) => {
+      if (!sparAppliesTo(sp, segIdx)) return;
+      const add = msg => out.push({ sp, i, msg });
+      if (state.cfg.sparOnly && isPocket(sp)) { add(T('Gurttaschen gehören zum Profilschnitt und entfallen bei „Nur Holmausschnitte“.')); return; }
+      if (sparHingeSevers(sp)) {
+        add(T('Die Ruderfuge öffnet sich nach unten, der Draht käme von oben und würde das Ruder abtrennen. ')
+          + (state.cfg.flipY ? T('Abhilfe: „Kopfüber schneiden“ ausschalten.') : T('Abhilfe: „Kopfüber schneiden“ einschalten.')));
+        return;
+      }
+      const R = sparRunOut(sp);
+      if (R) {
+        if (stationZ(segIdx) >= R.zX) return;   // Schlitz endet weiter innen: hier gewollt keiner
+        if (sparRunLow(sp)) { const L = sparLowTravel(cut, segIdx); if (L.err) add(L.err); }
+        return;
+      }
+      if (!state.cfg.sparOnly && sparModeOf(sp) === 'none') {
+        add(T('Automatisch: Kein Ablauf ohne Schnitt durch den Kern möglich. Schnittzeitpunkt von Hand wählen oder „Kopfüber schneiden“ umschalten.'));
+        return;
+      }
+      const bad = ['root', 'tip'].filter(w => {
+        const pts = cut[w].pts;
+        try { const g = sparOnProfile(sp, pts, null, sparFromLE(sp, segIdx, w), sparYc(sp), w, sparCoreOf(pts, segIdx, w)); return !g || (!isPocket(sp) && !g.lead); }
+        catch (e) { return true; }
+      });
+      if (!bad.length) return;
+      add((bad.length === 2 ? T('liegt an beiden Rippen außerhalb des Profils.')
+        : bad[0] === 'root' ? T('liegt an der Innenrippe außerhalb des Profils.') : T('liegt an der Außenrippe außerhalb des Profils.'))
+        + (sp.shape === 'trapez' && sp.flightPar && bad[0] === 'tip' ? ' ' + T('Abhilfe: beim Holm „Darf vorn aus der Nase laufen“ einschalten.') : ''));
+    });
+    return out;
+  }
   // Geometrie EINES Holms auf einer konkreten Rippe (pts in Panel-mm).
   // Rückgabe: { poly:[…], lead:[a,b], xc, yc, ok } oder null.
   //  surfPts (optional) = Kontur, auf die sich die Anfahrt bezieht (z. B. Kern).
@@ -1184,7 +1367,10 @@
   }
   //  core (optional) = Kernkontur nach Beplankungsabzug: x-Lage (Nasenabstand) wird
   //  am ORIGINALPROFIL pts bestimmt, Höhe/Dicke/Klemmung/Anfahrt aber am Kern.
+  //  sp._wire (nur auslaufender Schlitz) = Drahtrechteck statt Umriss am Profil.
   function sparOnProfile(sp, pts, surfPts, fromLE, ycOverride, which, core) {
+    const runR = sparRunOutOn(sp) ? sparRunOut(sp) : null;
+    if (runR && sp._z == null) sp = Object.assign({}, sp, { _z: runRibZ(runR, pts, fromLE) });
     // „nach dem Schnitt"/„nach Oberseitenschnitt": immer von Maschinen-oben (wie im
     // G-Code) — so zeigen auch die Ansichten die tatsächliche Anfahrt.
     if (!sp._mirDone && !isPocket(sp) && sp.shape !== 'hinge' && sp.approach !== 'top' && sparModeOf(sp) !== 'during')
@@ -1201,6 +1387,11 @@
         return r;
       };
       return Object.assign({}, g, { poly: rv(g.poly), poly2: rv(g.poly2), lead: mirY(g.lead), yc: g.yc != null ? -g.yc : g.yc });
+    }
+    if (runR && sp._z != null) {
+      const rr = runOutRib(runR, sp._z, pts, core && core.length > 2 ? core : null, fromLE, sp._wire);
+      if (!rr || rr.poly) return rr;
+      sp = Object.assign({}, sp, { sizeMode: 'mm', w: runR.w, h: rr.h, taper: 1, cutAngles: false, sizeTip: false, yOff: 0, yOffSep: false });
     }
     const xs = pts.map(p => p.x), leX = Math.min.apply(null, xs), teX = Math.max.apply(null, xs);
     const chord = (teX - leX) || 1;
@@ -1378,6 +1569,34 @@
       bot.push({ x, y: yB }); top.push({ x, y: yT });
     }
     return bot.concat(top.reverse());
+  }
+  /* Scharnierfuge als eigener Schnitt, außen größer als innen: Damit der Draht an beiden
+   * Rippen gleich schnell läuft (gleicher Abbrand), holt er an der KLEINEREN Fuge in der
+   * Luft über dem Profil weiter aus — die Schrägen werden in ihrer Richtung verlängert,
+   * die Fuge im Schaum bleibt unverändert. Liefert den Faktor für die Schrägen an der
+   * Wurzel (1 = nichts zu tun); hingeReachOut wendet ihn an. */
+  function hingeAirFactor(sp, gr, gt) {
+    if (sp.shape !== 'hinge' || sp.hingeForm === 'slot' || !gr || !gt || !gr.lead || !gt.lead || gr.poly.xLobes || gt.poly.xLobes) return 1;
+    if (!state.cfg.sparOnly && sparModeOf(sp) === 'during') return 1;
+    const per = p => p.reduce((s, a, i) => { const b = p[(i + 1) % p.length]; return s + Math.hypot(b.x - a.x, b.y - a.y); }, 0);
+    const want = per(gt.poly);
+    if (want <= per(gr.poly) * 1.01) return 1;
+    let lo = 1, hi = 3;
+    for (let i = 0; i < 30; i++) { const m = (lo + hi) / 2; if (per(hingeReachOut(gr, m).poly) < want) lo = m; else hi = m; }
+    return (lo + hi) / 2;
+  }
+  // Offene Seite (an der Maschine oben) um den Faktor f entlang der Schrägen verschieben;
+  // Einstich auf die Oberkante der Fuge legen.
+  function hingeReachOut(g, f) {
+    const P = g.poly, n = P.length, ys = P.map(p => p.y), mid = (Math.max.apply(null, ys) + Math.min.apply(null, ys)) / 2;
+    const poly = P.map((p, i) => {
+      if (p.y < mid) return { x: p.x, y: p.y };
+      const q = [P[(i + 1) % n], P[(i - 1 + n) % n]].find(o => o.y < mid);
+      return q ? { x: q.x + (p.x - q.x) * f, y: q.y + (p.y - q.y) * f } : { x: p.x, y: p.y };
+    });
+    Object.keys(P).forEach(k => { if (isNaN(+k)) poly[k] = P[k]; });   // Kennzeichen (noClamp …)
+    const y = Math.max.apply(null, poly.map(p => p.y)), x = g.lead[1].x;
+    return Object.assign({}, g, { poly, lead: [{ x, y }, { x, y }] });
   }
   // Polygon einer Holmform, zentriert bei (xc,yc), Breite W, Höhe H.
   function sparPoly(shape, xc, yc, W, H, taper) {
@@ -1718,8 +1937,15 @@
       if (!bakedInPath && state.cfg.showKerf && cut && g.poly && g.poly.length > 2) {
         try {
           const cR = sparCoreOf(cut.root.pts, segIdx, 'root'), cT = sparCoreOf(cut.tip.pts, segIdx, 'tip');
-          const gr = sparOnProfile(sp, cut.root.pts, cR || cut.root.pts, sparFromLE(sp, segIdx, 'root'), sparYc(sp), 'root', cR);
-          const gt = sparOnProfile(sp, cut.tip.pts, cT || cut.tip.pts, sparFromLE(sp, segIdx, 'tip'), sparYc(sp), 'tip', cT);
+          const spW = sparRunOutOn(sp) ? Object.assign({}, sp, { _wire: true }) : sp;
+          let gr = sparOnProfile(spW, cut.root.pts, cR || cut.root.pts, sparFromLE(sp, segIdx, 'root'), sparYc(sp), 'root', cR);
+          let gt = sparOnProfile(spW, cut.tip.pts, cT || cut.tip.pts, sparFromLE(sp, segIdx, 'tip'), sparYc(sp), 'tip', cT);
+          let gPath = g.poly;
+          const air = hingeAirFactor(sp, gr, gt);
+          if (air > 1) {
+            gr = hingeReachOut(gr, air); gt = hingeReachOut(gt, 1);
+            if (which === 'root') gPath = hingeReachOut(g, air).poly;
+          }
           if (gr && gt) {
             info.kerf = true;
             const kh = App.sparKerfHalf(sp, cut, gr.poly, gt.poly, gr.lead, gt.lead);
@@ -1764,8 +1990,8 @@
                 ctx.setLineDash([]);
                 return;
               }
-              let off = !k ? g.poly.map(p => ({ x: p.x, y: p.y }))
-                : g.poly.xLobes ? xHingeOffset(g.poly, k) : deloopPoly(offsetInward(g.poly.map(p => ({ x: p.x, y: p.y })), k));
+              let off = !k ? gPath.map(p => ({ x: p.x, y: p.y }))
+                : g.poly.xLobes ? xHingeOffset(g.poly, k) : deloopPoly(offsetInward(gPath.map(p => ({ x: p.x, y: p.y })), k));
               // Scharnierausschnitt (noClamp): Schnittspur NICHT auf die Kontur klemmen
               // (der Schnitt soll über die Profilseite hinausgehen) — wie im G-Code.
               if (!g.poly.noClamp) off = off.map(p => { const s = surfaceAtX(pts, p.x); return s ? { x: p.x, y: Math.max(s.bot, Math.min(s.top, p.y)) } : p; });
@@ -1797,6 +2023,7 @@
     });
     ctx.restore();
   }
+  Object.assign(App, { sparRunOutOn, sparRunOut, sparRunEnd, sparRunLow, sparLowTravel, sparHingeSevers, sparAllowedModes, sparCutIssues });
   Object.assign(App, { sparColOf, drawSparTags, sparTagsOn, setSparTagsOn });
 
 
@@ -1804,6 +2031,7 @@
   Object.assign(App, { DT_BAND_RES, SPAR_CORE_GAP, SPAR_HOLE_N, SPAR_LEAD_N, anyNonProportionalSpar, applySparCuts, carvePocketSide, clampEdge, sparHoleInsert });
   Object.assign(App, { clipPolylineX, cornerAnchoredResampleN, crossOnPath, deloopPoly, doubleTClampedPoly, drawSpars, dtThinReport, flattenFloor });
   Object.assign(App, { hingeFromLE, hingeNotchPoly, hingePctAtStation, holeEntryNearest, holeEntryStart, holeEntryStartY, holeExcursion, holeExcursionFinish });
+  Object.assign(App, { hingeAirFactor, hingeReachOut });
   Object.assign(App, { holeLoopPrep, kerfKeepTopology, lerpPt, loopAnchors, monotonicX, nearestIdx, offsetArcPerp, offsetInward });
   Object.assign(App, { floorWithWeb, isPocket, migrateSparModes, sparModeOf, pocketDepth, pocketSkewInfo, pocketFloorFromArc, pocketGeom, pocketMergedLoop, pocketOutline, pocketWallKerf, polyArea, profileWithPockets });
   Object.assign(App, { resampleLoopN, resamplePolylineN, resampleSeg, segCross, segRibChord, simplifyLoop, sparAppliesTo, sparConvertFlangeH });

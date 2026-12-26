@@ -110,6 +110,7 @@
       "description": "Reiter „Flächenservos“: Servos aus einer Typenliste platzieren, Hebel, Ruderhorn, Anlenkung normal oder überkreuz, Kinematik mit Ausschlag, Übersetzung und Moment; Kollisionsprüfung gegen Stege, Gurt und Steckung; automatische Schnitte durch Servo und Anlenkung; Sender live über Jeti EX Bus (USB-Seriell-Adapter) mit Kanalzuordnung und Schleppzeiger.",
       "files": [
         "servos.js",
+        "ruderhebel.js",
         "jetiexbus.js"
       ],
       "tabs": [
@@ -188,7 +189,8 @@
       "name": "Formenbau (Urmodell / Negativform als STL)",
       "description": "Reiter „Formenbau“: aus dem Tragflächendesign ein Urmodell (Positiv) oder die beiden Negativform-Hälften als STL für 3D-Druck und CNC-Fräsen ableiten; Profile per Bezier-/B-Spline-Ausgleich geglättet, Randbogen mit einstellbarem Wingtip.",
       "files": [
-        "formenbau.js"
+        "formenbau.js",
+        "formdruck.js"
       ],
       "tabs": [
         "form"
@@ -276,7 +278,7 @@
     {
       "id": "rproDruck",
       "name": "Rumpf: 3D-Druck-Teilung & Fädelrohre",
-      "description": "Reiter „Rumpf“: den Rumpf an Trennstellen senkrecht zur Rumpfachse in Teile für den 3D-Druck zerlegen (gleichmäßig oder nach Druckhöhe, Griffe in Seiten-/Draufsicht) und Kanäle für runde und rechteckige Rohre (auch als Paar ±Z) anlegen, die immer parallel zur Rumpfachse — also senkrecht durch jede Trennfläche — laufen, damit sich die Teile auf die Rohre auffädeln lassen. Passprüfung mit Mindestwand zur Außenhaut (Kanal wird sonst gekürzt), Spiel, Explosionsdarstellung, Druckraum-Prüfung und STL je Teil (geschlossener Körper, stehend oder in Einbaulage).",
+      "description": "Reiter „Rumpf“: den Rumpf an Trennstellen senkrecht zur Rumpfachse in Teile für den 3D-Druck zerlegen (gleichmäßig oder nach Druckhöhe, Griffe in Seiten-/Draufsicht) und Kanäle für runde und rechteckige Rohre (auch als Paar ±Z) anlegen, die immer parallel zur Rumpfachse — also senkrecht durch jede Trennfläche — laufen, damit sich die Teile auf die Rohre auffädeln lassen. Passprüfung mit Mindestwand zur Außenhaut (Kanal wird sonst gekürzt), Spiel, Explosionsdarstellung, Druckraum-Prüfung und STL je Teil (geschlossener Körper, stehend oder in Einbaulage), mit „occad“ auch STEP je Teil.",
       "files": [
         "rproDruck.js"
       ],
@@ -572,9 +574,10 @@
     {
       "id": "staender",
       "name": "Tragflächenständer (Stützen und Bohrschablone)",
-      "description": "Reiter „Tragflächenständer“ (Menü Flugzeug): Stützen, die die Tragflächen beim Einkleben der Anschlüsse in den Rumpf in Höhe und Anstellwinkel halten — Oberkante = Profilunterseite an der Stelle x mm ab Wurzel (mit Spiel/Polster), Haken für Gummiringe vorne und hinten, Fußplatte zum Einstecken; dazu eine Bohrschablone aus zwei Platten mit der Wurzelrippe aus „Steghöhen“ (originale Profilkontur, Hülse und Bohrungen als Bohrführung, in Richtung der Steckung), unten verbunden, lichter Abstand vorne/hinten für den Rumpf. Ausgabe STL (flach druckbar oder zusammengebaut) und DXF.",
+      "description": "Reiter „Tragflächenständer“ (Menü Flugzeug), auch mit Stützen zum Ausrichten eines V-Leitwerks (V-Winkel, EWD): Stützen, die die Tragflächen beim Einkleben der Anschlüsse in den Rumpf in Höhe und Anstellwinkel halten — Oberkante = Profilunterseite an der Stelle x mm ab Wurzel (mit Spiel/Polster), Haken für Gummiringe vorne und hinten, Fußplatte zum Einstecken; dazu eine Bohrschablone aus zwei Platten mit der Wurzelrippe aus „Steghöhen“ (originale Profilkontur, Hülse und Bohrungen als Bohrführung, in Richtung der Steckung), unten verbunden, lichter Abstand vorne/hinten für den Rumpf. Ausgabe STL (flach druckbar oder zusammengebaut) und DXF.",
       "files": [
-        "staender.js"
+        "staender.js",
+        "staender_vl.js"
       ],
       "tabs": [
         "tfst"

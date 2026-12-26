@@ -27,7 +27,8 @@
       dR: Math.max(0, num(c.noseBarDepth, 8)), dT: Math.max(0, num(c.noseBarDepthTip, num(c.noseBarDepth, 8))),
       rot: num(c.noseBarRot, 45), gap: Math.max(0, num(c.noseBarGap, 0.2)),
       // 'square' = Vierkant-Tasche, 'cut' = gerader Nasenabschnitt (Balsa-Nasenleiste aufkleben)
-      shape: c.noseBarShape === 'cut' ? 'cut' : 'square'
+      // 'slot' = waagrechter Schlitz ab der Nase (Kantenlänge = Schlitzhöhe, z. B. für ein CFK-Profil)
+      shape: c.noseBarShape === 'cut' ? 'cut' : c.noseBarShape === 'slot' ? 'slot' : 'square'
     };
   }
   /* Geltungsbereich wie bei Holmen (seit 2026-11-14):
@@ -103,6 +104,19 @@
     const n = noseOf(P), xf = n.x + d - kh, B = 1e4;
     return [{ x: n.x - B, y: -B }, { x: xf, y: -B }, { x: xf, y: B }, { x: n.x - B, y: B }];
   }
+  /* Schlitz: waagrecht auf Höhe der Nase, Höhe a, bis d hinter die Nase; add = Zugabe je
+   * Wand (Spiel/2 − Abbrand/2). Nach vorn offen: Rechteck reicht weit vor die Nase, die
+   * Bahn geht an der oberen Lippe hinein, um den Schlitzgrund und unten wieder hinaus.
+   * Schmaler als der Abbrand geht nicht -> Hin- und Rückweg fallen praktisch zusammen. */
+  function slotBox(P, a, d, add) {
+    const n = noseOf(P), xf = n.x + d + Math.min(0, add), h = Math.max(0.02, a / 2 + add), B = 1e4;
+    return [{ x: n.x - B, y: n.y - h }, { x: xf, y: n.y - h }, { x: xf, y: n.y + h }, { x: n.x - B, y: n.y + h }];
+  }
+  // Schnittform einer Rippe als Rechteck; kh = halber Abbrand (0 = Fertigmaß).
+  function toolOf(P, p, v, kh) {
+    return p.shape === 'cut' ? cutBox(P, v.d, kh) : p.shape === 'slot' ? slotBox(P, v.a, v.d, p.gap / 2 - kh)
+      : square(P, v.a, v.d, p.rot, p.gap / 2 - kh);
+  }
   function surfAt(P, x) {
     let lo = Infinity, hi = -Infinity;
     for (let i = 0; i < P.length; i++) {
@@ -175,8 +189,7 @@
       if (!vR || !vT) return pr;   // Segment außerhalb der Segmentgruppen
       const ck = App.cutKerf(cut.root.chord, cut.tip.chord), ki = pr.kerfInfo || {};
       const khR = (ki.root != null ? ki.root : ck.root) / 2, khT = (ki.tip != null ? ki.tip : ck.tip) / 2;
-      const QR = p.shape === 'cut' ? cutBox(cut.root.pts, vR.d, khR) : square(cut.root.pts, vR.a, vR.d, p.rot, p.gap / 2 - khR);
-      const QT = p.shape === 'cut' ? cutBox(cut.tip.pts, vT.d, khT) : square(cut.tip.pts, vT.a, vT.d, p.rot, p.gap / 2 - khT);
+      const QR = toolOf(cut.root.pts, p, vR, khR), QT = toolOf(cut.tip.pts, p, vT, khT);
       const root = pr.rootPath.slice(0, -1), tip = pr.tipPath.slice(0, -1);
       if (root.length !== tip.length) return pr;
       const cR = crossings(root, QR), cT = crossings(tip, QT);
@@ -236,8 +249,8 @@
     if (!noseBarOn() || !ref || ref.length < 3) return null;
     const p = params(), v = noseBarAt(segIdx, f);
     if (!v) return null;
-    const Q = p.shape === 'cut' ? cutBox(ref, v.d, 0) : square(ref, v.a, v.d, p.rot, p.gap / 2);
-    return { shape: p.shape, bar: p.shape === 'cut' ? null : square(ref, v.a, v.d, p.rot, 0), clip: poly => clipLoop(poly, Q) };
+    const Q = toolOf(ref, p, v, 0);
+    return { shape: p.shape, bar: p.shape !== 'square' ? null : square(ref, v.a, v.d, p.rot, 0), clip: poly => clipLoop(poly, Q) };
   }
   // Geschlossene Kontur: ab dem hintersten Punkt (Endleiste) als offene Bahn umlaufen,
   // Ein-/Austritt ins Quadrat wie beim Kernschnitt (crossings), Stück dazwischen
@@ -278,6 +291,23 @@
       if (o.err) leg.push(['#ff5a3c', T('! Nasenabschnitt: Schnittfläche trifft die Profilbahn nicht — Abstand prüfen')]);
       return;
     }
+    if (p.shape === 'slot') {
+      // Schlitz erst ab der Oberfläche zeichnen (vorn offen).
+      const line = (P, v, dy, dash) => {
+        const Q = slotBox(P, v.a, v.d, 0), n = noseOf(P), xf = Q[1].x;
+        const lip = y => { let x = n.x; for (let i = 0; i < 60; i++) { const q = n.x + (xf - n.x) * i / 60, s = surfAt(P, q); if (s && s.lo <= y && s.hi >= y) { x = q; break; } } return x; };
+        ctx.setLineDash(dash); ctx.lineWidth = 2;
+        App.poly(ctx, V, [{ x: lip(Q[0].y), y: Q[0].y + dy }, { x: xf, y: Q[1].y + dy }, { x: xf, y: Q[2].y + dy }, { x: lip(Q[3].y), y: Q[3].y + dy }], false); ctx.stroke();
+      };
+      if (o.shR) line(cut.root.pts, vR, o.dyR, []);
+      if (o.shT) line(cut.tip.pts, vT, o.dyT, [5, 3]);
+      ctx.restore();
+      leg.push([col, T('Nasenschlitz: Höhe ') + vR.a.toFixed(1) + ' / ' + vT.a.toFixed(1) + T(' mm · Tiefe ') + vR.d.toFixed(1) + ' / ' + vT.d.toFixed(1) + ' mm']);
+      const ck = App.cutKerf(cut.root.chord, cut.tip.chord);
+      if (vR.a + p.gap < ck.root || vT.a + p.gap < ck.tip) leg.push(['#ff5a3c', T('! Nasenschlitz: schmaler als der Abbrand — er wird so breit wie der Abbrand')]);
+      if (o.err) leg.push(['#ff5a3c', T('! Nasenschlitz: trifft die Profilbahn nicht — Höhe und Tiefe prüfen')]);
+      return;
+    }
     if (o.shR) draw(sh(square(cut.root.pts, vR.a, vR.d, p.rot, 0), o.dyR), []);
     if (o.shT) draw(sh(square(cut.tip.pts, vT.a, vT.d, p.rot, 0), o.dyT), [5, 3]);
     ctx.restore();
@@ -295,19 +325,28 @@
       + 'fällt als Verschnitt weg. Der Abbrand wird nach innen ausgeglichen (fertige Tasche = Kantenlänge + Spiel).');
     boolRow(g.body, 'Nasenleiste einschneiden', () => !!c.noseBarOn, v => { c.noseBarOn = v; buildSidebar(); });
     if (c.noseBarOn) App.selectRow(g.body, 'Form',
-      [['square', 'Vierkant-Tasche'], ['cut', 'Gerader Nasenabschnitt']],
-      () => params().shape, v => { c.noseBarShape = v; buildSidebar(); },
+      [['square', 'Vierkant-Tasche'], ['cut', 'Gerader Nasenabschnitt'], ['slot', 'Schlitz (vorn offen)']],
+      () => params().shape, v => {
+        // Beim Wechsel auf „Schlitz“ passende Startwerte (Kantenlänge ist hier die Schlitzhöhe).
+        if (v === 'slot' && params().shape !== 'slot') {
+          c.noseBarA = c.noseBarATip = 3; c.noseBarDepth = c.noseBarDepthTip = 5;
+          (c.noseBarGroups || []).forEach(q => { q.a = q.aTip = 3; q.d = q.dTip = 5; });
+        }
+        c.noseBarShape = v; buildSidebar(); if (App.render) App.render();
+      },
+      '„Schlitz": waagrechter, vorn offener Schlitz in der Nase, z. B. für einen CFK-Flachstab. Er folgt der Pfeilung und wird im selben Zug wie das Profil geschnitten. '
+      +
       '„Gerader Nasenabschnitt": die Nase wird senkrecht abgeschnitten, z. B. um eine Balsa-Nasenleiste stumpf aufzukleben. '
       + 'Der Abbrand wird ausgeglichen: die fertige Schnittfläche liegt genau im eingestellten Abstand hinter der Nase.');
     if (c.noseBarOn) {
-      const p = params(), isCut = p.shape === 'cut', nSeg = state.segments.length;
+      const p = params(), isCut = p.shape === 'cut', isSlot = p.shape === 'slot', nSeg = state.segments.length;
       const reb = () => { buildSidebar(); if (App.render) App.render(); };
       if (nSeg > 1) App.selectRow(g.body, 'Gilt für', [['wing', 'Ganze Tragfläche'], ['groups', 'Segmentgruppen']],
         () => spanMode(), v => { c.noseBarSpan = v; if (v === 'groups') groups(); reb(); },
         'Wie bei den Holmen: „Ganze Tragfläche" = Wurzelwert an der Wurzelrippe, Randwert an der äußersten Rippe, dazwischen '
         + 'linear über die Spannweite. „Segmentgruppen" = je Gruppe (Segment von–bis) eigene Werte innen/außen; Segmente ohne '
         + 'Gruppe bekommen keinen Nasenabschnitt.');
-      const dHint = isCut ? 'Abstand der fertigen Schnittfläche hinter der Profilnase (= Dicke der Nasenleiste vor dem Verschleifen).'
+      const dHint = isSlot ? 'Tiefe des Schlitzes ab der Profilnase nach hinten (Fertigmaß).' : isCut ? 'Abstand der fertigen Schnittfläche hinter der Profilnase (= Dicke der Nasenleiste vor dem Verschleifen).'
         : 'Wie weit die Leiste hinter die Profilnase in den Kern reicht (hinterster Punkt der Tasche). Kleinere Werte = mehr Überstand vor der Nase zum Verschleifen.';
       if (spanMode() === 'wing') {
         if (isCut) {
@@ -315,11 +354,11 @@
             { step: 0.5, min: 0, enter: true, hint: dHint });
           numRow(g.body, 'Abschnitt hinter der Nase Rand (mm)', () => p.dT, v => { c.noseBarDepthTip = Math.max(0, v); }, { step: 0.5, min: 0, enter: true });
         } else {
-          numRow(g.body, 'Kantenlänge Wurzel (mm)', () => p.aR, v => { c.noseBarA = Math.max(0.5, v); }, { step: 0.5, min: 0.5, enter: true });
-          numRow(g.body, 'Kantenlänge Rand (mm)', () => p.aT, v => { c.noseBarATip = Math.max(0.5, v); }, { step: 0.5, min: 0.5, enter: true });
-          numRow(g.body, 'Einlasstiefe Wurzel (mm)', () => p.dR, v => { c.noseBarDepth = Math.max(0, v); },
+          numRow(g.body, isSlot ? 'Schlitzhöhe Wurzel (mm)' : 'Kantenlänge Wurzel (mm)', () => p.aR, v => { c.noseBarA = Math.max(0.5, v); }, { step: 0.5, min: 0.5, enter: true });
+          numRow(g.body, isSlot ? 'Schlitzhöhe Rand (mm)' : 'Kantenlänge Rand (mm)', () => p.aT, v => { c.noseBarATip = Math.max(0.5, v); }, { step: 0.5, min: 0.5, enter: true });
+          numRow(g.body, isSlot ? 'Schlitztiefe Wurzel (mm)' : 'Einlasstiefe Wurzel (mm)', () => p.dR, v => { c.noseBarDepth = Math.max(0, v); },
             { step: 0.5, min: 0, enter: true, hint: dHint });
-          numRow(g.body, 'Einlasstiefe Rand (mm)', () => p.dT, v => { c.noseBarDepthTip = Math.max(0, v); }, { step: 0.5, min: 0, enter: true });
+          numRow(g.body, isSlot ? 'Schlitztiefe Rand (mm)' : 'Einlasstiefe Rand (mm)', () => p.dT, v => { c.noseBarDepthTip = Math.max(0, v); }, { step: 0.5, min: 0, enter: true });
         }
       } else {
         const segOpts = state.segments.map((s, i) => [String(i), 'Segment ' + (i + 1)]);
@@ -331,12 +370,12 @@
           App.selectRow(g.body, 'Bis Segment (Außen)', segOpts, () => String(grpRange(q)[1]),
             v => { q.to = +v; if ((q.from | 0) > q.to) q.from = q.to; reb(); });
           if (!isCut) {
-            numRow(g.body, 'Kantenlänge innen (mm)', () => num(q.a, p.aR), v => { q.a = Math.max(0.5, v); }, { step: 0.5, min: 0.5, enter: true });
-            numRow(g.body, 'Kantenlänge außen (mm)', () => num(q.aTip, num(q.a, p.aR)), v => { q.aTip = Math.max(0.5, v); }, { step: 0.5, min: 0.5, enter: true });
+            numRow(g.body, isSlot ? 'Schlitzhöhe innen (mm)' : 'Kantenlänge innen (mm)', () => num(q.a, p.aR), v => { q.a = Math.max(0.5, v); }, { step: 0.5, min: 0.5, enter: true });
+            numRow(g.body, isSlot ? 'Schlitzhöhe außen (mm)' : 'Kantenlänge außen (mm)', () => num(q.aTip, num(q.a, p.aR)), v => { q.aTip = Math.max(0.5, v); }, { step: 0.5, min: 0.5, enter: true });
           }
-          numRow(g.body, isCut ? 'Abschnitt hinter der Nase innen (mm)' : 'Einlasstiefe innen (mm)', () => num(q.d, p.dR),
+          numRow(g.body, isCut ? 'Abschnitt hinter der Nase innen (mm)' : isSlot ? 'Schlitztiefe innen (mm)' : 'Einlasstiefe innen (mm)', () => num(q.d, p.dR),
             v => { q.d = Math.max(0, v); }, { step: 0.5, min: 0, enter: true, hint: dHint });
-          numRow(g.body, isCut ? 'Abschnitt hinter der Nase außen (mm)' : 'Einlasstiefe außen (mm)', () => num(q.dTip, num(q.d, p.dR)),
+          numRow(g.body, isCut ? 'Abschnitt hinter der Nase außen (mm)' : isSlot ? 'Schlitztiefe außen (mm)' : 'Einlasstiefe außen (mm)', () => num(q.dTip, num(q.d, p.dR)),
             v => { q.dTip = Math.max(0, v); }, { step: 0.5, min: 0, enter: true });
           if (G.length > 1) g.body.appendChild(App.mkMini(T('Gruppe löschen'), () => { G.splice(i, 1); reb(); }));
         });
@@ -348,7 +387,7 @@
           + 'Überschneiden sich Gruppen, gilt die erste.');
       }
       if (!isCut) {
-        numRow(g.body, 'Drehung (°)', () => p.rot, v => { c.noseBarRot = v; },
+        if (!isSlot) numRow(g.body, 'Drehung (°)', () => p.rot, v => { c.noseBarRot = v; },
           { step: 5, enter: true, hint: '45° = über Eck (Spitze nach vorne), 0° = Kanten parallel zur Sehne.' });
         numRow(g.body, 'Spiel / Klebefuge (mm)', () => p.gap, v => { c.noseBarGap = Math.max(0, v); }, { step: 0.1, min: 0, enter: true });
       }

@@ -22,7 +22,9 @@
   const T = s => (window.I18N ? window.I18N.t(s) : s);
   const LS = 'hw_profpolar';
   const loadCfg = () => { try { return Object.assign({ on: false, re: 150000, ncrit: 9, calc: 'nf', a0: -4, a1: 14 }, JSON.parse(localStorage.getItem(LS) || '{}')); } catch (e) { return { on: false, re: 150000, ncrit: 9, calc: 'nf', a0: -4, a1: 14 }; } };
-  const fixCfg = c => { if (c.calc !== 'xfoil') c.calc = 'nf'; return c; };   // alt 'wind' → NeuralFoil
+  // Ncrit gilt gemeinsam für alle Reiter (cfg.aeroNcrit)
+  const fixCfg = c => { if (c.calc !== 'xfoil') c.calc = 'nf'; const q = (App.state || {}).cfg;
+    if (q) Object.defineProperty(c, 'ncrit', { get: () => (q.aeroNcrit > 0 ? +q.aeroNcrit : 9), set: v => { if (v > 0) q.aeroNcrit = Math.max(1, Math.min(14, v)); }, enumerable: true, configurable: true }); return c; };   // alt 'wind' → NeuralFoil
   const saveCfg = c => { try { localStorage.setItem(LS, JSON.stringify(c)); } catch (e) {} };
   const CACHE = new Map();   // Schlüssel: Verfahren|Re|ncrit|Bereich|Form-Hash -> Polare
 

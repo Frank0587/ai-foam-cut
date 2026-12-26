@@ -12,6 +12,8 @@
  * Rohre auffädeln. Kanal = Rohrmaß + Spiel; an jeder Trennfläche offen, am Rohrende im Teil ein Sackloch. Passprüfung je
  * Querschnitt aus dem Rumpfgitter model.G (zeilenweise linear zwischen den Spalten — genau so verbindet das 3D-Netz die
  * Spalten): Mindestwand zur Außenhaut, sonst wird der Kanal auf den längsten passenden Abschnitt gekürzt.
+ * STEP je Teil: der Rumpf-STEP (glatte Freiformflächen, rumpfpro stepBody) wird im CAD-Kern (MeshOCC) an denselben Ebenen
+ * geteilt, die Kanäle werden als echte Zylinder/Quader mit gerundeten Kanten abgezogen.
  * Einhängepunkte in rumpfpro.js wie bei rproAntrieb.js (App.rproDrvHost; dort alles geschützt über window.RproDruck).
  * Daten: state.cfg.rproPrint (Projekt, Rückgängig über den Verlauf des Rumpf-Reiters).
  * Koordinaten wie rumpfpro: X Nase -> Heck, Y hoch, Z seitlich.
@@ -96,7 +98,7 @@
   // sdf(y, z): vorzeichenbehafteter Abstand zum Loch (< 0 innen). grow: Form um grow vergrößert (Anzeige der Mindestwand).
   function shapeOf(t, play, cy, cz, mir, grow) {
     play = Math.max(0, fin(play, 0)); grow = grow || 0;
-    const sh = { cy, cz, rect: t.shape === 'rect' }, O = [];
+    const sh = { cy, cz, mir: !!mir, rect: t.shape === 'rect' }, O = [];
     if (sh.rect) {
       const hw = (Math.max(0.3, fin(t.w, 10)) + play) / 2 + grow, hh = (Math.max(0.3, fin(t.h, 10)) + play) / 2 + grow;
       const r0 = Math.max(0, fin(t.r, 0)), rr = Math.min(Math.min(hw, hh) * 0.999, (r0 > 0 ? r0 + play / 2 : 0) + grow);
@@ -784,6 +786,107 @@
     else if (App.download) list.forEach((it, i) => setTimeout(() => App.download(it.name, stlBinary(it.v), 'model/stl', 'svStl'), 300 * i));
   }
 
+  // ---------- STEP (CAD-Kern) ----------
+  // Rohrkanal als exakter Körper von X = xa bis xb (Programmkoordinaten): Zylinder bzw. Quader mit gerundeten Längskanten
+  function tubeSolid(OC, t, sh, xa, xb) {
+    const oc = OC.oc, L = xb - xa;
+    if (!sh.rect) {
+      const p = new oc.gp_Pnt(xa, sh.cy, sh.cz), d = new oc.gp_Dir(1, 0, 0), ax = new oc.gp_Ax2(p, d), mk = new oc.BRepPrimAPI_MakeCylinder(ax, sh.w / 2, L), s = mk.Shape();
+      mk.delete(); ax.delete(); d.delete(); p.delete(); return s;
+    }
+    const hw = sh.w / 2, hh = sh.h / 2, r0 = Math.max(0, fin(t.r, 0)), rr = r0 > 0 ? Math.min(Math.min(hw, hh) * 0.999, r0 + (sh.w - Math.max(0.3, fin(t.w, 10))) / 2) : 0;   // Radius wie shapeOf: + halbes Spiel
+    let s = OC.box([0, -hh, -hw], [L, hh, hw]);
+    if (rr > 0.01) {
+      const mk = new oc.BRepFilletAPI_MakeFillet(s, oc.ChFi3d_FilletShape.ChFi3d_Rational), ex = new oc.TopExp_Explorer(s, oc.TopAbs_ShapeEnum.TopAbs_EDGE, oc.TopAbs_ShapeEnum.TopAbs_SHAPE), done = [];
+      for (; ex.More(); ex.Next()) {
+        const e = oc.TopoDS.Edge(ex.Current()); if (done.some(q => q.IsSame(e))) continue; done.push(e);
+        const c = new oc.BRepAdaptor_Curve(e), a = c.Value(c.FirstParameter()), b = c.Value(c.LastParameter()), along = Math.abs(a.X() - b.X()) > L / 2;
+        a.delete(); b.delete(); c.delete(); if (along) mk.Add(rr, e);
+      }
+      s = mk.Shape(); ex.delete(); mk.delete();
+    }
+    const th = fin(t.rot, 0) * RAD * (sh.mir ? -1 : 1), c = Math.cos(th), n = Math.sin(th);   // wie toW: y = u·sin + v·cos, z = u·cos − v·sin
+    return OC.transform(s, [1, 0, 0, 0, c, n, 0, -n, c], [0, 0, 0], [xa, sh.cy, sh.cz]);
+  }
+  // Rumpfkörper -> Teile [{ k, shape (Einbaulage, Ausgabeachsen) }]; which = nur dieses Teil
+  async function buildStepParts(which) {
+    const OC = window.MeshOCC; if (!OC || !OC.available || !OC.available()) throw new Error(T('CAD-Kern (OpenCascade) ist in dieser Ausgabe nicht enthalten.'));
+    const H0 = HOST(); if (!H0 || !H0.stepBody || !H0.mesh()) throw new Error(T('Kein Rumpf.'));
+    const src = await H0.stepBody(); if (!src) return null;   // Grund steht schon in der Meldung des Rumpf-Exports
+    const g = geo(HOST()); if (!g || g.err) throw new Error(g && g.err || T('Kein Rumpf.'));
+    const o = src.xform.o, R = src.up ? [1, 0, 0, 0, 0, -1, 0, 1, 0] : null, B = 1e5, warn = [], txts = [];
+    const tubes = g.inst.filter(good), NP = g.parts.length;
+    for (const p of g.parts) {
+      if (which != null && which !== p.k) continue;
+      const K = await OC.fresh();   // eigener Kern je Teil: Speicher der Schnitte ist danach wieder frei
+      const nm = T('Teil') + ' ' + (p.k + 1), first = p.k === 0, last = p.k === NP - 1;
+      if (App.toast) App.toast(T('STEP-Teile werden berechnet …') + ' ' + nm + ' / ' + NP);
+      await new Promise(r => setTimeout(r, 20));   // Meldung zeigen lassen
+      const body = K.fromText(src.txt);
+      let s = NP === 1 ? body : K.common(body, K.box([first ? -B : p.xa + o[0], -B, -B], [last ? B : p.xb + o[0], B, B]));
+      for (const it of tubes) {
+        const a = Math.max(it.a, p.xa), b = Math.min(it.b, p.xb); if (!(b - a > 0.05)) continue;
+        const openA = !first && it.a <= p.xa + 1e-9, openB = !last && it.b >= p.xb - 1e-9;
+        const solid = (xa, xb) => K.transform(tubeSolid(K, it.tb.t, it.sh, xa, xb), R, [0, 0, 0], o);
+        // Kanal muss ganz im Material liegen (im STEP fehlen z. B. Tragflächenanformungen)
+        const core = solid(a, b), v = K.volume(core); let vi = 0; try { vi = K.volume(K.common(core, s)); } catch (e) { vi = 0; }
+        if (Math.abs(vi) < Math.abs(v) * 0.995) warn.push(nm + ': ' + it.tb.label + ' ' + T('tritt im STEP seitlich aus dem Material — bitte prüfen.'));
+        s = K.cut(s, solid(openA ? a - 1 : a, openB ? b + 1 : b));   // an offenen Enden über die Trennfläche hinaus schneiden
+      }
+      const nB = K.splitBodies(s).length;
+      if (!nB) throw new Error(nm + ': ' + T('leeres Ergebnis im CAD-Kern.'));
+      if (!K.valid(s)) warn.push(nm + ': ' + T('CAD-Körper nicht einwandfrei — bitte prüfen.'));
+      if (nB > 1) warn.push(nm + ': ' + T('besteht aus mehreren getrennten Körpern') + ' (' + nB + ')');
+      txts.push([p, K.writeSTEP([s])]);
+    }
+    // fertige Teile gemeinsam in einem Kern (Ausrichten, Vorschau, Sammeldatei)
+    const K = await OC.fresh(), big = txts.reduce((n, q) => n + q[1].length, 0) > 12e6;   // sehr welliger Netz-Rumpf: gröberes Vorschaunetz
+    const parts = txts.map(([p, txt]) => ({ k: p.k, xa: p.xa + o[0], xb: p.xb + o[0], y0: p.y0, zM: p.zM, txt, shape: K.fromText(txt) }));
+    const view = sh => { sh.__OC = K; sh.__tess = big ? [0.2, 0.5] : [0.1, 0.2]; return sh; };
+    return { OC: K, parts, warn, note: src.note, up: src.up, n: NP, g, o, view };
+  }
+  // stehend wie orient(): größere Trennfläche unten, kleinste Ecke bei 0
+  function standShape(OC, p, up, downA, o) {
+    // Ausgabeachsen -> Programm (y = hoch, z = seitlich) -> [y, z, x − xa] bzw. [y, −z, xb − x]
+    const Y = up ? [0, 0, 1] : [0, 1, 0], Z = up ? [0, -1, 0] : [0, 0, 1], X = [1, 0, 0], neg = v => v.map(q => -q), dot = v => v[0] * o[0] + v[1] * o[1] + v[2] * o[2];
+    return OC.transform(p.shape, Y.concat(downA ? Z : neg(Z), downA ? X : neg(X)), [0, 0, 0], [-(p.y0 + dot(Y)), p.zM - (downA ? 1 : -1) * dot(Z), downA ? -p.xa : p.xb]);
+  }
+  let stepBusy = false;
+  // which: Teilnummer oder null = alle; one: alle Teile als einzelne Körper in einer Datei (Einbaulage)
+  async function exportStepParts(which, one) {
+    const c = cfg(); if (!HOST() || !c || !c.on || stepBusy) return;
+    if (App.demoSaveBlocked && App.demoSaveBlocked('svStl')) return;
+    stepBusy = true;
+    try {
+      if (App.toast) App.toast(T('STEP-Teile werden berechnet …'));
+      await new Promise(r => setTimeout(r, 40));
+      const r = await buildStepParts(which); if (!r) return;
+      const { OC, g } = r, base = HOST().name() + '_druck', probs = r.warn.slice();
+      for (const it of g.inst) if (!good(it)) probs.push(it.tb.label + ': ' + T(it.st === 'closed' ? 'liegt ganz in einem Teil — ohne Kanal ausgegeben.' : it.st === 'clash' ? 'überschneidet sich mit einem anderen Rohr — ohne Kanal ausgegeben.' : 'passt nicht in den Rumpf — ohne Kanal ausgegeben.'));
+      if (probs.length && !confirm(T('Hinweise zum Export:') + '\n\n' + probs.join('\n') + '\n\n' + T('Trotzdem speichern?'))) return;
+      if (one) {
+        const txt = OC.writeSTEP(r.parts.map(p => p.shape));
+        await App.download(base + '_alle_teile.step', txt, 'application/step', 'svStl', { note: r.note, occ: r.view(OC.fromText(txt)) }); return;
+      }
+      let stand = null;
+      if (c.orient !== 'orig') { const q = buildParts(false); stand = k => { const p = q && q.parts[k]; return !p || p.areaA >= p.areaB; }; }
+      const files = r.parts.map(p => { const shape = stand ? standShape(OC, p, r.up, stand(p.k), r.o) : p.shape; return { name: base + '_teil' + (p.k + 1) + '_von' + r.n + '.step', shape: r.view(shape), txt: stand ? OC.writeSTEP([shape]) : p.txt }; });
+      if (files.length === 1) { await App.download(files[0].name, files[0].txt, 'application/step', 'svStl', { note: r.note, occ: files[0].shape }); return; }
+      // mehrere Dateien: eine gemeinsame Vorschau (Teile auseinandergezogen), dann ein Ordner
+      if (App.stepPreview) {
+        const gap = Math.max(5, fin(c.gap, 40)), txt = OC.writeSTEP(r.parts.map((p, i) => OC.translate(p.shape, [i * gap, 0, 0])));
+        if (!(await App.stepPreview(base + ' (' + files.length + ' ' + T('Teile') + ')', txt, T('Vorschau auseinandergezogen — gespeichert wird je Teil eine Datei.') + ' ' + r.note, r.view(OC.fromText(txt))))) return;
+      }
+      if (App.FS_SUPPORTED && window.showDirectoryPicker) {
+        const dh = App.dirHandles || {}; let root;
+        try { root = await window.showDirectoryPicker({ mode: 'readwrite', startIn: dh.svStl || dh.save || 'documents' }); } catch (e) { return; }
+        for (const f of files) { const fh = await root.getFileHandle(f.name, { create: true }), w = await fh.createWritable(); await w.write(f.txt); await w.close(); }
+        if (App.toast) App.toast(T('Gespeichert: ') + files.length + ' ' + T('Dateien') + '  (' + (root.name || T('Ordner')) + ')');
+      } else files.forEach((f, i) => setTimeout(() => App.anchorDownload(f.name, f.txt, 'application/step', 'svStl'), 300 * i));
+    } catch (e) { console.error(e); alert(T('STEP-Export fehlgeschlagen:') + ' ' + T(e && e.message || String(e))); }
+    finally { stepBusy = false; }
+  }
+
   // ---------- Text ----------
   function tubeLine(it, x0) {
     const tb = it.tb, nm = tb.label + (tb.inst.length > 1 ? (it.mir ? ' (' + T('rechts') + ')' : ' (' + T('links') + ')') : '') + ' · ' + shapeName(tb.t) + ': ';
@@ -935,11 +1038,20 @@
 
     // --- Export ---
     App.subhead(body, 'Export');
-    sel(body, 'Lage im STL', [['stand', 'stehend: Trennfläche aufs Druckbett (größere unten)'], ['orig', 'wie im Rumpf (Einbaulage, zum Prüfen/Zusammensetzen)']], () => c.orient, v => { c.orient = v; changed(); });
+    sel(body, 'Lage der Teile (STL und STEP)', [['stand', 'stehend: Trennfläche aufs Druckbett (größere unten)'], ['orig', 'wie im Rumpf (Einbaulage, zum Prüfen/Zusammensetzen)']], () => c.orient, v => { c.orient = v; changed(); });
     const xb = bar(body);
     btn(xb, 'Alle Teile als STL…', () => exportParts(null));
     const gg = geo(Hs);
     if (gg && gg.parts.length > 1) gg.parts.forEach(p => btn(xb, T('Teil') + ' ' + (p.k + 1), () => exportParts(p.k), 'Nur dieses Teil als STL.'));
+    if (Hs && Hs.stepBody && window.MeshOCC) {
+      const sb = bar(body);
+      btn(sb, 'Alle Teile als STEP…', () => exportStepParts(null), 'Je Teil eine STEP-Datei mit glatten Flächen, die Rohrkanäle als echte Bohrungen.');
+      if (gg && gg.parts.length > 1) {
+        gg.parts.forEach(p => btn(sb, T('Teil') + ' ' + (p.k + 1), () => exportStepParts(p.k), 'Nur dieses Teil als STEP.'));
+        btn(sb, 'Alle in einer STEP-Datei…', () => exportStepParts(null, true), 'Alle Teile als getrennte Körper in einer Datei, in Einbaulage.');
+      }
+      App.hint(body, 'STEP zum Weiterbearbeiten im CAD: gleiche Trennstellen und Rohrkanäle wie im STL. Nicht enthalten sind Tragflächenanformung, V- und Höhenleitwerk, Ruder und Rumpfboot (nur im STL).');
+    }
     App.hint(body, 'Jedes Teil ist ein geschlossener Körper. Im Slicer Wandlinien und Füllung wählen (z. B. leichter Rumpf: 2 Wände, 0–5 % Füllung) — um jeden Rohrkanal legt der Slicer automatisch Wände.');
   }
 
@@ -953,7 +1065,7 @@
     return true;
   }
 
-  window.RproDruck = { geo, cfg, handles, apply, draw2d, drawSection, overlay3d, explodeMeshes, sidebar, refreshSidebar, info, wantXray, exportParts, scaleBy,
+  window.RproDruck = { geo, cfg, handles, apply, draw2d, drawSection, overlay3d, explodeMeshes, sidebar, refreshSidebar, info, wantXray, exportParts, exportStepParts, scaleBy,
     on: () => { const c = cfg(); return !!(c && c.on); },
-    _test: { ringAt, shapeOf, fitAt, runFit, buildParts, splitMesh, chainLoops, capFace, fixT, nudgePlanes, openEdges, volumeOf, orient, statusHtml, maxTube, evenCuts } };
+    _test: { buildStepParts, tubeSolid, standShape, ringAt, shapeOf, fitAt, runFit, buildParts, splitMesh, chainLoops, capFace, fixT, nudgePlanes, openEdges, volumeOf, orient, statusHtml, maxTube, evenCuts } };
 })();

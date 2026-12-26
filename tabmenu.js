@@ -28,7 +28,10 @@
   let docWired = false;
 
   const clone = l => l.map(it => typeof it === 'string' ? it : { g: it.g, v: it.v.slice() });
-  const label = v => BTN[v] ? BTN[v].textContent.trim() : v;
+  // Aero-Reiter, die zusammengehören, zeigen nur einen Knopf (GROUPS in flugdaten.js); die übrigen sind Ansichten in der Kopfleiste
+  const FD = () => window.Flugdaten || null;
+  const isSub = v => !!(FD() && FD().isSub(v));
+  const label = v => BTN[v] ? (FD() && FD().leadName(v)) || BTN[v].textContent.trim() : v;
   const groupName = it => (it.g || '').trim() || T('Menü');
 
   // ---------- Gliederung lesen/prüfen/speichern ----------------------------
@@ -125,14 +128,15 @@
   // anzeigen; Menünamen/Tooltips in der aktuellen Sprache (auch nach Wechsel).
   function update() {
     if (!bar) return;
+    if (FD()) Object.keys(BTN).forEach(v => { const b = BTN[v], n = FD().leadName(v); b.style.display = isSub(v) ? 'none' : ''; if (n) { b.textContent = n; b.classList.toggle('active', FD().inGroup(v, App.state.activeTab)); } });
     bar.querySelectorAll('.tab-more').forEach(wrap => {
       const it = wrap._item; if (!it) return;
       const btn = wrap.querySelector('.tab-more-btn');
-      const cur = wrap.querySelector('.tab-more-list button.active');
+      const cur = Array.from(wrap.querySelectorAll('.tab-more-list button.active')).find(b => b.style.display !== 'none');
       wrap.querySelector('.tab-more-name').textContent = T(groupName(it));
       wrap.querySelector('.tab-more-cur').textContent = cur ? cur.textContent.trim() : '';
       btn.classList.toggle('active', !!cur);
-      btn.title = it.v.map(label).join(' · ');
+      btn.title = it.v.filter(v => !isSub(v)).map(label).join(' · ');
     });
   }
   // Einmal beim Start (app.js wireUp, NACH der Klick-Verdrahtung der Reiter).
@@ -230,7 +234,7 @@
 
     const list = document.createElement('div'); list.className = 'tm-list';
     layout.forEach((it, i) => {
-      if (typeof it === 'string') { list.appendChild(tabRow(layout, i, it, rebuild)); return; }
+      if (typeof it === 'string') { if (!isSub(it)) list.appendChild(tabRow(layout, i, it, rebuild)); return; }
       const box = document.createElement('div'); box.className = 'tm-group';
       const gh = document.createElement('div'); gh.className = 'tm-row tm-ghead';
       const ic = document.createElement('span'); ic.className = 'tm-ic'; ic.textContent = '▾';
@@ -253,7 +257,7 @@
         e.textContent = T('Noch leer — bei einem Reiter rechts in der Auswahl dieses Menü wählen. Leere Menüs erscheinen nicht in der Leiste.');
         box.appendChild(e);
       }
-      it.v.forEach((v, j) => box.appendChild(tabRow(it.v, j, v, rebuild)));
+      it.v.forEach((v, j) => { if (!isSub(v)) box.appendChild(tabRow(it.v, j, v, rebuild)); });
       list.appendChild(box);
     });
     body.appendChild(list);

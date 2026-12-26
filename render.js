@@ -189,13 +189,16 @@
         const [ra, rb] = sparRange(sp); if (k < ra || k > rb) return;
         const yco = sparYc(sp);
         const gr = sparOnProfile(sp, c.root.pts, null, sparFromLE(sp, k, 'root'), yco, 'root', App.sparCoreOf(c.root.pts, k, 'root'));
-        const gt = sparOnProfile(sp, c.tip.pts, null, sparFromLE(sp, k, 'tip'), yco, 'tip', App.sparCoreOf(c.tip.pts, k, 'tip'));
+        let gt = sparOnProfile(sp, c.tip.pts, null, sparFromLE(sp, k, 'tip'), yco, 'tip', App.sparCoreOf(c.tip.pts, k, 'tip'));
+        const ro = App.sparRunEnd(sp, k);   // Schlitz läuft in diesem Segment aus der Nase
+        if (ro && !(ro.f > 0)) return;
+        if (ro && ro.g) gt = ro.g;
         if (!gr || !gt) return;
         const pr_ = sparPolys(gr), pt_ = sparPolys(gt);
         for (let q = 0; q < Math.min(pr_.length, pt_.length); q++) {
           let r = pr_[q], t = pt_[q];
           if (r.length !== t.length) { r = seg3dLoopN(r, 48); t = seg3dLoopN(t, 48); }
-          holes.push({ root: sh(r), tip: sh(t), leadR: !q && gr.lead ? sh(gr.lead) : null, leadT: !q && gt.lead ? sh(gt.lead) : null });
+          holes.push({ root: sh(r), tip: sh(t), leadR: !q && gr.lead ? sh(gr.lead) : null, leadT: !q && gt.lead ? sh(gt.lead) : null, f: ro && ro.g ? ro.f : 1 });
         }
       } catch (e) { /* Holm ohne gültige Geometrie: auslassen */ }
     });
@@ -272,7 +275,7 @@
         const gw = { x: gx, y: gy, z }, g = cam(gw), ww = arr.map(p => wp(p, z)), cc = ww.map(cam);
         if (H.length) {
           // Mit Holmausschnitten: Deckel als EINE Fläche mit Löchern (gerade/ungerade-Füllung).
-          addFace(cc, 'cap', ww, H.map(h => h[end].map(p => cam(wp(p, z)))), [g, cc[0], cc[Math.floor(arr.length / 3)]]);
+          addFace(cc, 'cap', ww, H.filter(h => end === 'root' || !(h.f < 1)).map(h => h[end].map(p => cam(wp(p, z)))), [g, cc[0], cc[Math.floor(arr.length / 3)]]);
           return;
         }
         for (let i = 0; i < arr.length; i++) addFace([g, cc[i], cc[(i + 1) % arr.length]], 'cap', [gw, ww[i], ww[(i + 1) % arr.length]]);
@@ -280,7 +283,7 @@
       capOf(S.root, S.z0, 'root'); capOf(S.tip, S.z1, 'tip');
       // Wände der Holmausschnitte (Tunnel durch das Segment).
       H.forEach(h => {
-        const m = h.root.length, hr = h.root.map(p => wp(p, S.z0)), ht = h.tip.map(p => wp(p, S.z1));
+        const m = h.root.length, hr = h.root.map(p => wp(p, S.z0)), zE = S.z0 + (S.z1 - S.z0) * (h.f || 1), ht = h.tip.map(p => wp(p, zE));
         const hcr = hr.map(cam), hct = ht.map(cam);
         for (let i = 0; i < m; i++) { const j = (i + 1) % m; addFace([hcr[i], hcr[j], hct[j], hct[i]], 'h', [hr[i], hr[j], ht[j], ht[i]]); }
       });
@@ -329,9 +332,9 @@
       // Holmausschnitte: Kontur an beiden Rippen, Anfahrt gestrichelt.
       (S.holes || []).forEach(h => {
         const sc = App.PAL.spar || '#ffb454';
-        drawLoop(h.root, S.z0, sc, act ? 1.6 : 1); drawLoop(h.tip, S.z1, sc, act ? 1.6 : 1);
+        drawLoop(h.root, S.z0, sc, act ? 1.6 : 1); const zE = S.z0 + (S.z1 - S.z0) * (h.f || 1); drawLoop(h.tip, zE, sc, act ? 1.6 : 1);
         ctx.setLineDash([4, 3]);
-        [[h.leadR, S.z0], [h.leadT, S.z1]].forEach(q => {
+        [[h.leadR, S.z0], [h.leadT, zE]].forEach(q => {
           if (!q[0]) return;
           const a = proj(cam(wp(q[0][0], q[1]))), b = proj(cam(wp(q[0][1], q[1])));
           ctx.strokeStyle = App.PAL.sparLead || sc; ctx.lineWidth = 1;
@@ -1077,10 +1080,13 @@
       for (let k = ra; k <= rb && k < leTe.length - 1; k++) {
         const rpts = st[k] && st[k].pts, tpts = st[k + 1] && st[k + 1].pts;
         if (!rpts || !tpts) continue;
-        const zr = leTe[k].z, zt = leTe[k + 1].z;
+        const zr = leTe[k].z; let zt = leTe[k + 1].z;
         const yco = sparYc(sp);
         const gr = sparOnProfile(sp, rpts, null, sparFromLE(sp, k, 'root'), yco, 'root', App.sparCoreOf(rpts, k, 'root'));
-        const gt = sparOnProfile(sp, tpts, null, sparFromLE(sp, k, 'tip'), yco, 'tip', App.sparCoreOf(tpts, k, 'tip'));
+        let gt = sparOnProfile(sp, tpts, null, sparFromLE(sp, k, 'tip'), yco, 'tip', App.sparCoreOf(tpts, k, 'tip'));
+        const ro = App.sparRunEnd(sp, k);
+        if (ro && !(ro.f > 0)) continue;
+        if (ro && ro.g) { gt = gr; zt = zr + (zt - zr) * ro.f; }   // Grundriss: Lage konstant, Ende an der Nase
         if (!gr || !gt) continue;
         anySpar = true;
         if (!sparProportional(sp)) anyNonProp = true;
@@ -1222,9 +1228,13 @@
         const c = App.wing.cuts[Math.min(k, App.wing.cuts.length - 1)];
         const yco = sparYc(sp);
         const gr = sparOnProfile(sp, c.root.pts, null, sparFromLE(sp, k, 'root'), yco, 'root', App.sparCoreOf(c.root.pts, k, 'root'));
-        const gt = sparOnProfile(sp, c.tip.pts, null, sparFromLE(sp, k, 'tip'), yco, 'tip', App.sparCoreOf(c.tip.pts, k, 'tip'));
+        let gt = sparOnProfile(sp, c.tip.pts, null, sparFromLE(sp, k, 'tip'), yco, 'tip', App.sparCoreOf(c.tip.pts, k, 'tip'));
+        const ro = App.sparRunEnd(sp, k);
+        if (ro && !(ro.f > 0)) continue;
+        if (ro && ro.g) gt = ro.g;
         if (!gr || !gt) continue;
-        const pr_ = sparPolys(gr), pt_ = sparPolys(gt), z0 = App.segZ[k].z0, z1 = App.segZ[k].z1;
+        const pr_ = sparPolys(gr), pt_ = sparPolys(gt), z0 = App.segZ[k].z0;
+        const z1 = z0 + (App.segZ[k].z1 - z0) * (ro && ro.g ? ro.f : 1);
         // Je Taschenseite (oben/unten) ein eigenes Band — sonst fehlt die untere Tasche.
         for (let q = 0; q < Math.min(pr_.length, pt_.length); q++) {
           anySparE = true;
@@ -1456,7 +1466,7 @@
       { name: 'Rand_verzerrt_' + ang + 'deg', color: 2, polys: [{ pts: shift(tipD, off), closed: true }] }
     ];
     const text = Dxf.write(layers, { precision: state.cfg.precision != null ? state.cfg.precision : 4 });
-    await exportViaPicker('profilvergleich-drehung-' + (sweepCmpSrc === 'neg' ? 'neg-' : '') + 'S' + seg1 + '.dxf', text, 'application/dxf', 'save');
+    await App.exportViaPicker('profilvergleich-drehung-' + (sweepCmpSrc === 'neg' ? 'neg-' : '') + 'S' + seg1 + '.dxf', text, 'application/dxf', 'save');
   }
   // Zoom (Mausrad, am Cursor) + Pan (Ziehen) + Reset (Doppelklick) je Canvas.
   function setupSweepCmpNav(id) {
@@ -1869,11 +1879,11 @@
   //  · Gurttasche nicht proportional: Profilbahn abschnittsweise neu abgetastet,
   //    Zwischenrippen weichen ab (pocketSkewInfo).
   function drawSparWarnings(ctx, w, h) {
-    if (!state.cfg.sparCut || state.cfg.sparOnly || !(state.spars || []).length) return;
-    const msgs = [];
-    if ((state.spars || []).some(sp => !App.isPocket(sp) && !App.sparProportional(sp) && App.sparModeOf(sp) === 'during'))
+    if (!state.cfg.sparCut || !(state.spars || []).length) return;
+    const msgs = App.sparCutIssues(App.activeIdx()).map(o => [T('⚠ Nicht geschnitten: ') + App.sparLabel(o.i), o.msg]);
+    if (!state.cfg.sparOnly && (state.spars || []).some(sp => !App.isPocket(sp) && !App.sparProportional(sp) && App.sparModeOf(sp) === 'during'))
       msgs.push([T('⚠ Holmlage nicht proportional'), T('Anfahrt während des Profilschnitts nur durch den Kern möglich')]);
-    const sk = (state.spars || []).map((sp, i) => ({ i, k: App.pocketSkewInfo(sp) })).filter(o => o.k);
+    const sk = state.cfg.sparOnly ? [] : (state.spars || []).map((sp, i) => ({ i, k: App.pocketSkewInfo(sp) })).filter(o => o.k);
     if (sk.length) {
       const dev = Math.max.apply(null, sk.map(o => o.k.devMm));
       const who = sk.map(o => App.sparLabel(o.i) + ' (' + o.k.rootPct.toFixed(0) + ' % / ' + o.k.tipPct.toFixed(0) + ' %)').join(', ');

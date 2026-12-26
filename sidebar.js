@@ -68,7 +68,7 @@
     });
   }
   // Gruppen, die standardmäßig OFFEN starten (weiterhin zuklappbar).
-  const GRP_OPEN_DEFAULT = new Set(['vbfMain', 'ballType', 'ballMain', 'ballPieces', 'srvrServo', 'srvrFrame', 'srvrView', 'rpssMain', 'rpssCuts', 'rpssSel', 'rpssJoints', 'Quelle Gcode', 'Tragfläche, Schnitt und Block', 'Blocklage', 'Segmente', 'Werkstoff', 'matdb', 'Erstellen', 'Bearbeiten', 'Fang & Optionen', 'cadLayer', 'Maschinengeometrie', 'Vorschub-Modus', 'Maschinengrenzen & Warnungen']);
+  const GRP_OPEN_DEFAULT = new Set(['vbfMain', 'ballType', 'ballMain', 'ballPieces', 'srvrServo', 'srvrFrame', 'srvrView', 'vakHose', 'vakBase', 'vakSeal', 'vakView', 'akkuwLock', 'akkuwBat', 'akkuwCar', 'akkuwBase', 'akkuwView', 'kimpFan', 'kimpKin', 'kimpFair', 'kimpFrame', 'flzKimp', 'kimpDrive', 'kimpBase', 'kimpFus', 'kimpView', 'msptGear', 'msptPlate', 'msptSlots', 'msptView', 'sschlType', 'sschlServo', 'sschlMount', 'sschlView', 'skupMain', 'skupPin', 'skupSkin', 'skupServo', 'skupView', 'helgMain', 'helgSad', 'helgView', 'trnbMain', 'trnbSad', 'trnbView', 'pendFin', 'pendStab', 'pendPins', 'pendLock', 'pendShell', 'pendCrank', 'pendLink', 'pendView', 'rpssMain', 'rpssCuts', 'rpssSel', 'rpssJoints', 'Quelle Gcode', 'Tragfläche, Schnitt und Block', 'Blocklage', 'Segmente', 'Werkstoff', 'matdb', 'Erstellen', 'Bearbeiten', 'Fang & Optionen', 'cadLayer', 'Maschinengeometrie', 'Vorschub-Modus', 'Maschinengrenzen & Warnungen']);
   /* opts.alwaysOpen = true -> Gruppe ist dauerhaft offen und NICHT klappbar
    * (kein Pfeil, kein Klick). Sonst: gemerkter Zustand, Standard zugeklappt
    * (außer in GRP_OPEN_DEFAULT). */
@@ -843,6 +843,9 @@
       // 'in' = Innenkante wandert zum Steg (Steg wird niedriger, Schale bleibt heil),
       // 'out' = Außenkante wandert über die Profilkontur hinaus (in die Schale).
       dtThinDir: 'in',
+      // runOut: gerader Schlitz (Trapez, 90° zur Flugrichtung) darf vorn aus der Nase
+      // laufen; Höhe außen (hTip) gilt dann an der Austrittsstelle (spars.js sparRunOut).
+      runOut: false,
       // Tasche (shape 'pocket'): Gurt-Aufnahme ohne Steg. Es werden flache Taschen
       // als Parallel-Offset der Profilkontur nach INNEN geschnitten (Tiefe = pkDepth
       // senkrecht zur Kontur). KEINE eigene Anfahrt: der Profilschnitt läuft in die
@@ -888,7 +891,8 @@
         + 'aus dem Sehnen-/Vorschubverhältnis wie beim Kernschnitt). „Lokale Geschwindigkeit": der Abbrand '
         + 'wird aus der tatsächlichen Draht-Geschwindigkeit BEIM HOLMSCHNITT bestimmt (Verhältnis der '
         + 'Taschenumfänge Wurzel/Außen) — die größere Tasche läuft schneller (schmaler), die kleinere '
-        + 'langsamer (breiter). Bei durchgehend gleich großem Holm sind beide Bezüge nahezu identisch. '
+        + 'langsamer (breiter). Bei Holmen mit eigenem Schnitt (nach dem Schnitt, nach Oberseitenschnitt, nur Holme) hält die '
+        + 'schnellere Rippe den Schnittvorschub. Bei durchgehend gleich großem Holm sind beide Bezüge nahezu identisch. '
         + 'Gilt für alle Holme auf „Global"; einzelne Holme können unten abweichen.');
     // Abbrand je Holm überschreiben (Modus + Bezug). „Global" = obige Einstellung.
     if (spars.length) {
@@ -955,6 +959,7 @@
       selectRow(sb, 'Form', [['circle', 'Kreis'], ['oval', 'Oval'], ['trapez', 'Trapez'], ['doubleT', 'Doppel-T (I-Träger)'], ['pocket', 'Tasche (Gurt ohne Steg)'], ['pocketWeb', 'Tasche + Steg (Doppel-T)'], ['hinge', 'Scharnierschnitt'], ['contour', 'Profilfolgende Aussparung']],
         () => sp.shape, v => { sp.shape = v; buildSidebar(); render(); });
       const isHinge = sp.shape === 'hinge';
+      const runOn = !ctx && App.sparRunOutOn(sp);   // Schlitz darf aus der Nase laufen
       const isPocket = sp.shape === 'pocket' || sp.shape === 'pocketWeb';
       const isPocketWeb = sp.shape === 'pocketWeb';
       if (!isHinge)
@@ -1170,7 +1175,7 @@
           () => sp.w, v => { sp.w = v; render(); }, { step: 1, min: 0.1, norender: true });
         numRow(sb, 'Höhe' + innerTxt + dLbl,
           () => sp.h, v => { sp.h = v; render(); }, { step: 1, min: 0.1, norender: true });
-        if (sp.shape === 'trapez' && !sp.cutAngles)
+        if (sp.shape === 'trapez' && !sp.cutAngles && !runOn)
           numRow(sb, 'Verjüngung oben (0–1)', () => 1 - sp.taper, v => { sp.taper = Math.min(1, Math.max(0, 1 - v)); render(); },
             { step: 0.05, min: 0, max: 1, norender: true, hint: '0 = keine Verjüngung (viereckig), 1 = Oberkante läuft auf null zusammen.' });
         // Basisbezug (nur Trapez): Basis mittig / an Ober- bzw. Unterseite klebend.
@@ -1182,7 +1187,7 @@
             + 'und folgt ihr; die gegenüberliegende (flache) Seite verschiebt sich mit der Höhe vertikal.');
         }
         // Getrennte Schnittwinkel (vorne/hinten) — nur Trapez.
-        if (sp.shape === 'trapez') {
+        if (sp.shape === 'trapez' && !runOn) {
           boolRow(sb, 'Eigene Schnittwinkel (vorne/hinten)', () => sp.cutAngles, v => { sp.cutAngles = v; buildSidebar(); render(); },
             'Winkel der vorderen (Nasenleisten-Seite) und hinteren (Endleisten-Seite) Wand getrennt '
             + 'einstellbar, gemessen ab der Senkrechten. Aus = symmetrische Standardform.');
@@ -1200,11 +1205,15 @@
       // Bei Doppel-T entfällt das getrennte Außenmaß — die %-Skalierung an der
       // lokalen Profilhöhe verjüngt den Träger ohnehin von innen nach außen.
       if (!isDT && !isHinge) {
-        boolRow(sb, 'Außenmaß abweichend', () => sp.sizeTip, v => { sp.sizeTip = v; buildSidebar(); render(); },
-          isPocket ? 'Eigene Taschenbreite für die AUSSEN-Rippe (Randseite). Aus = außen wie innen (Tasche läuft konisch von innen nach außen).'
+        boolRow(sb, runOn ? 'Höhe an der Austrittsstelle abweichend' : 'Außenmaß abweichend', () => sp.sizeTip, v => { sp.sizeTip = v; buildSidebar(); render(); },
+          runOn ? 'Aus = Schlitz an der Austrittsstelle so tief wie innen.' : isPocket ? 'Eigene Taschenbreite für die AUSSEN-Rippe (Randseite). Aus = außen wie innen (Tasche läuft konisch von innen nach außen).'
                    : 'Eigenes Maß für die AUSSEN-Rippe (Randseite). Aus = außen wie innen. '
                      + 'Der Holm läuft dann konisch von innen nach außen.');
-        if (sp.sizeTip && sp.shape !== 'contour') {
+        if (sp.sizeTip && runOn) {
+          numRow(sb, 'Höhe an der Austrittsstelle' + dLbl,
+            () => sp.hTip, v => { sp.hTip = v; render(); }, { step: 0.5, min: 0.1, norender: true,
+              hint: 'Schlitztiefe dort, wo der Schlitz die Nase erreicht. Dazwischen verläuft der Schlitzboden gerade.' });
+        } else if (sp.sizeTip && sp.shape !== 'contour') {
           if (isCirc) {
             numRow(sb, 'Durchmesser außen' + dLbl,
               () => sp.hTip, v => { sp.hTip = v; render(); }, { step: 1, min: 0.1, norender: true });
@@ -1220,7 +1229,7 @@
       if (!isHinge && !isPocket && sp.shape !== 'contour') {
         // Doppel-T sitzt immer mittig zwischen den Profiloberflächen (kein Höhenversatz).
         if (isDT) sp.yOff = 0;
-        else {
+        else if (!runOn) {
           selectRow(sb, 'Höhenversatz', [['same', 'Innen = außen'], ['sep', 'Innen / außen getrennt']],
             () => sp.yOffSep ? 'sep' : 'same', v => { sp.yOffSep = v === 'sep'; buildSidebar(); render(); },
             'Verschiebt den Holm gegenüber der Skelettlinie (+ nach oben). Getrennt: eigener Versatz für die '
@@ -1275,7 +1284,25 @@
         'Hält die Lage über den Segmentbereich auf KONSTANTEM X (ignoriert Rückpfeilung) — '
         + 'der Holm steht im Grundriss rechtwinklig (90°) zur Flugrichtung. Die Lage kommt allein von der '
         + 'Wurzelrippe, die Außenlage entfällt.');
-      if (!isPocket)
+      if (!ctx && sp.shape === 'trapez' && sp.flightPar) {
+        boolRow(sb, 'Darf vorn aus der Nase laufen', () => runOn, v => {
+          sp.runOut = v;
+          if (v && sp.baseRef !== 'bottom' && sp.baseRef !== 'top') sp.baseRef = 'bottom';
+          buildSidebar(); render();
+        }, 'Für stark gepfeilte Flächen: Der gerade Schlitz endet dort, wo er die Nase erreicht, das Segment muss dafür nicht '
+          + 'geteilt werden. Der Draht läuft außen vor der Nase vorbei. Der Schlitz ist rechteckig und offen, der Boden verläuft '
+          + 'gerade von innen bis zur Austrittsstelle. Er wird immer als eigener Schnitt nach dem Profil geschnitten: '
+          + 'Liegt die offene Seite oben, von oben, sonst durch die Unterschale. Das Profil wird dabei nicht angeschnitten.');
+        if (runOn) {
+          const R = App.sparRunOut(sp);
+          hint(sb, R && R.exit ? T('Der Schlitz verlässt die Nase bei ca. ') + R.zX.toFixed(0) + T(' mm ab Tragflächenwurzel.')
+            : 'Der Schlitz erreicht die Nase in diesem Segmentbereich nicht und läuft normal durch.');
+          // Die Profiloberfläche ist gewölbt, der Schlitzboden gerade -> dazwischen tiefer.
+          if (R) hint(sb, T('Größte Schlitztiefe dazwischen: ') + R.dMax.toFixed(1) + T(' mm · dünnste Stelle über dem Schlitzboden: ') + R.rest.toFixed(1) + ' mm');
+          if (R && R.rest < 1) warn(sb, 'Der Schlitz bricht (fast) durch die gegenüberliegende Profilseite. Höhe innen oder an der Austrittsstelle verringern.');
+        }
+      }
+      if (!isPocket && !runOn)
       boolRow(sb, 'Horizontal (waagrecht)', () => sp.horiz, v => { sp.horiz = v; render(); },
         'Hält die Höhe über den Segmentbereich auf KONSTANTEM Y (ignoriert V-Form) — '
         + 'für eine GERADE Tragflächensteckung trotz V-Form. Beide zusammen: durchgehend gerader Holm.');
@@ -2026,7 +2053,7 @@
     // --- Eigenes Menü „Spiegeln & Stapeln" ----------------------------
     const sp = grp('Spiegeln & Stapeln', true, 'core');
     boolRow(sp.body, 'Kopfüber schneiden (Unterseite oben)', () => state.cfg.flipY,
-      v => { state.cfg.flipY = v; App.recompute(); render(); },
+      v => { state.cfg.flipY = v; App.recompute(); buildSidebar(); render(); },
       'Spiegelt das gesamte Werkstück horizontal: Die Profilunterseite liegt oben. '
       + 'Die V-Form wird mitgespiegelt (aus V wird Λ). Wirkt auf Vorschau UND G-Code — '
       + 'praktisch, wenn die Fläche mit der flachen Seite nach oben aufgebaut/geschnitten werden soll.');
@@ -2098,17 +2125,30 @@
         + 'zur Nase, Pause (M0), dann die UNTERSEITE — der Draht durchtrennt so beim Holmschnitt nicht die noch '
         + 'volle Unterseite. Bei „nach dem Schnitt" und „nach Oberseitenschnitt" wird die Tasche immer von OBEN '
         + 'angefahren (Stapeln bleibt unberücksichtigt). Jeder Holm wird einzeln eingestellt; Gurttaschen '
-        + '(Tasche / Tasche + Steg) sind immer Teil des Profilschnitts.';
+        + '(Tasche / Tasche + Steg) sind immer Teil des Profilschnitts. „Automatisch (kürzester Weg)": wählt den schnellsten '
+        + 'Ablauf, der ohne Hilfsschnitt durch den Kern und ohne Verfälschung des Profils auskommt.';
       if (!state.cfg.sparOnly) (state.spars || []).forEach((sp, i) => {
         if (App.isPocket(sp)) return;
-        selectRow(hgc.body, App.sparLabel(i) + T(' · Schnitt'), modeOpts,
-          () => App.sparModeOf(sp), v => { sp.cutMode = v; buildSidebar(); render(); }, modeHelp);
+        const autoOpt = App.sparAutoMode && !(App.isXHinge && App.isXHinge(sp)) ? [['auto', 'Automatisch (kürzester Weg)']] : [];
+        selectRow(hgc.body, App.sparLabel(i) + T(' · Schnitt'), (App.sparRunLow(sp) ? [modeOpts[1]] : App.sparRunOutOn(sp) ? modeOpts.slice(1) : modeOpts).concat(autoOpt),
+          () => (sp.cutMode === 'auto' ? 'auto' : App.sparModeOf(sp)), v => {
+            // Vorherige Einstellung merken: Vergleichswert der Zeitanzeige.
+            if (v === 'auto' && sp.cutMode !== 'auto') sp.autoFrom = { m: App.sparModeOf(sp), side: sp.lowSide || 'front' };
+            sp.cutMode = v; buildSidebar(); render();
+          }, modeHelp);
         // Anfahrt bezogen auf die MASCHINE (oben = oben am Block, auch kopfüber).
         // Nur „während des Schnitts" wählbar; Scharnier: immer gegenüber dem Scharnier.
         // Feste Fälle als einwertige Auswahl (immer sichtbar, Hinweise können zugeklappt sein).
         if (sp.shape === 'hinge')
           selectRow(hgc.body, App.sparLabel(i) + T(' · Anfahrt'), [['fix', 'Gegenüber Scharnier (fest)']], () => 'fix', () => {},
             'Scharnierausschnitt: Einstich immer von der dem Scharnier gegenüberliegenden Seite.');
+        else if (App.sparRunLow(sp))
+          selectRow(hgc.body, App.sparLabel(i) + T(' · Anfahrt'),
+            sp.cutMode === 'auto' ? [['auto', 'Automatisch: schnellere Seite']] : [['front', 'Unterschale, von vorne'], ['rear', 'Unterschale, von hinten']],
+            () => (sp.cutMode === 'auto' ? 'auto' : sp.lowSide || 'front'), v => { if (v !== 'auto') sp.lowSide = v; render(); },
+            'Der Schlitz ist nach unten offen: Der Draht fährt nach dem ganzen Profilschnitt mit Schnittvorschub waagrecht durch die '
+            + 'Unterschale bis unter den Schlitz, senkrecht hinein, einmal herum und auf demselben Weg zurück. Das Profil bleibt unberührt, '
+            + 'die Unterschale wird auf der gewählten Seite aufgeschnitten. Den Kern vorher auf der anderen Seite beschweren, damit er nicht absackt.');
         else if (App.sparModeOf(sp) !== 'during')
           selectRow(hgc.body, App.sparLabel(i) + T(' · Anfahrt'), [['fix', 'Von oben (fest)']], () => 'fix', () => {},
             'Bei „nach dem Schnitt" und „nach Oberseitenschnitt" wird immer von oben angefahren. Wählbar bei „Während des Schnitts".');
@@ -2120,6 +2160,12 @@
             + '„Oben" und „unten" beziehen sich auf die Lage im Block an der Maschine, auch bei „Kopfüber schneiden". '
             + 'Bei „nach dem Schnitt" und „nach Oberseitenschnitt" immer von oben.');
       });
+      if (!state.cfg.sparOnly && App.sparAutoSummary && (state.spars || []).some(sp => sp.cutMode === 'auto' && !App.isPocket(sp))) {
+        // Kein „hint": Ergebnis muss auch bei zugeklappten Beschreibungen sichtbar sein.
+        const el = document.createElement('div'); el.id = 'sparAutoInfo';
+        el.style.cssText = 'margin:6px 0;padding:6px 8px;border-left:3px solid #57d38c;font-size:12px;line-height:1.45';
+        el.textContent = App.sparAutoSummary(); hgc.body.appendChild(el);
+      }
       if (state.cfg.cutDir === 'front' && !state.cfg.sparOnly && (state.spars || []).some(sp => App.sparModeOf(sp) === 'afterTop'))
         hint(hgc.body, 'Schnittrichtung „von vorne": Pause und Holmtaschen folgen, sobald die Oberseite an der '
           + 'Endleiste fertig ist und der Draht hinten auf Sicherheitshöhe steht; danach die Unterseite (wieder von der Nase).');
@@ -2129,6 +2175,7 @@
           + 'abschnittsweise neu abgetastet; der Draht steht dort schräg, Zwischenrippen weichen um bis zu ≈ ')
           + o.sk.devMm.toFixed(1) + T(' mm in Flugrichtung ab.')));
     }
+    if (state.cfg.sparCut) App.sparCutIssues(App.activeIdx()).forEach(o => warn(hgc.body, T('Wird nicht geschnitten: ') + App.sparLabel(o.i) + ' — ' + o.msg));
     if (state.cfg.sparCut) sparKerfRows(hgc.body);
     hint(hgc.body, 'Form, Größe, Lage und Segmentbereich der Holme werden im Reiter '
       + '„Tragflächendesigner → Holmausschnitte" festgelegt.');
@@ -2417,6 +2464,14 @@
     if (App.vbfSidebar) App.vbfSidebar(side);   // Reiter „Verbinderform“ (vbf, optionales Feature)
     if (App.ballastSidebar) App.ballastSidebar(side);   // Reiter „Ballastbox“ (ballast, optionales Feature)
     if (App.srvrSidebar) App.srvrSidebar(side);   // Reiter „Servorahmen“ (srvr, optionales Feature)
+    if (App.vakSidebar) App.vakSidebar(side);   // Reiter „Vakuumanschluss“ (vak, optionales Feature)
+    if (App.kimpSidebar) App.kimpSidebar(side);   // Reiter „Klappimpeller“ (kimp, optionales Feature)
+    if (App.msptSidebar) App.msptSidebar(side);   // Reiter „Motorspant“ (mspt, optionales Feature)
+    if (App.sschlSidebar) App.sschlSidebar(side);   // Reiter „Servoschlitten“ (sschl, optionales Feature)
+    if (App.pendSidebar) App.pendSidebar(side);   // Reiter „Pendelruder“ (pend, optionales Feature)
+    if (App.helgSidebar) App.helgSidebar(side);   // Reiter „Rumpfhelling“ (helg, optionales Feature)
+    if (App.skupSidebar) App.skupSidebar(side);   // Reiter „Schleppkupplung“ (skup, optionales Feature)
+    if (App.akkuwSidebar) App.akkuwSidebar(side);   // Reiter „Akku-Schnellwechsel“ (akkuw, optionales Feature)
 
     // --- Reiter „Rumpf" (rpro) und „Rumpf Spanten" (rprob), optionale Features ---
     // Rumpf-Folgereiter (Spanten, Schnittspanten, Formenbau, Cockpit) holen über RumpfPro.api() das volle Rumpfmodell samt
@@ -2428,6 +2483,7 @@
     if (App.rpssSidebar && onTab('rpss', 'cad')) App.rpssSidebar(side);   // Reiter „Rumpf Schnittspanten“ (optional; in CAD nur der Rückweg)
     if (App.rprofSidebar && onTab('rprof')) App.rprofSidebar(side);
     if (App.meshedSidebar) App.meshedSidebar(side);   // Reiter „3D-Bearbeitung“ (optional)
+    if (App.trnbSidebar && onTab('trnb')) App.trnbSidebar(side);   // Reiter „Trennebene“ (trnb, optionales Feature)
     if (App.cockpitSidebar && onTab('cockpit')) App.cockpitSidebar(side);   // Reiter „Cockpit" (optional)
 
     // --- Reiter „Fräse" (fraese, optionales Feature) --------------------
@@ -2443,7 +2499,7 @@
     if (App.decalSidebar) App.decalSidebar(side);
     if (App.flzSidebar) App.flzSidebar(side);   // Reiter „Flugzeug gesamt“ (optional)
     if (App.fsimSidebar) App.fsimSidebar(side); // Reiter „Flugsimulator“ (optional)
-    if (App.tfstSidebar) App.tfstSidebar(side); // Reiter „Tragflächenständer“ (optional)
+    if (App.tfstSidebar && state.activeTab === 'tfst') App.tfstSidebar(side); // Reiter „Tragflächenständer“ (optional)
 
     // --- Reiter „Aerodynamik" (aero, optionales Feature) ------------------
     if (App.aeroSidebar) App.aeroSidebar(side);
@@ -2466,6 +2522,8 @@
 
     // --- Reiter „Profiloptimierung" (popt, optionales Feature) ------------
     if (App.poptSidebar) App.poptSidebar(side);
+    if (App.strakVerglSidebar) App.strakVerglSidebar(side);   // Ansicht „Vergleich“ (strakvergl.js)
+    if (App.strakAutoSidebar) App.strakAutoSidebar(side);   // Reiter „Strak-Automatik“
 
     // --- Reiter „DXF-Formen" (dxf) ------------------------------------
     // Abwählbare Funktionen: nur aufbauen, wenn das Modul im Build steckt.
@@ -3994,7 +4052,7 @@
 
   // ---- Registry: eigene Top-Level-Namen bereitstellen (automatisch) ----
   Object.assign(App, { kerfModeOf, kerfModeRow, kerfTrueRow, SWEEP_ROT_MODES, SWEEP_ROT_MODE_HINT });
-  App.sideOnDemand = ['rprob', 'rpss', 'rprof', 'cockpit', 'avl', 'aero'];   // Seitenleiste nur bei offenem Reiter (buildSidebarInner), switchView baut neu
+  App.sideOnDemand = ['tfst', 'trnb', 'rprob', 'rpss', 'rprof', 'cockpit', 'avl', 'aero'];   // Seitenleiste nur bei offenem Reiter (buildSidebarInner), switchView baut neu
   Object.assign(App, { AXIS_L, GRP_OPEN_DEFAULT, GRP_PALETTE, HINTS_KEY, MENU_COL_KEY, MENU_REG, NOTES_KEY, applyHintsMode });
   Object.assign(App, { applyMenuColor, applyMenuColors, applyNotesEnabled, applySidebarFilter, areaRow, blockCutLowRows, boolRow, buildModelGcodeSidebar, buildModelScene });
   Object.assign(App, { buildModelSidebar, buildModelStlSidebar, buildNotePop, buildPlateScene, buildPlateSidebar, buildSidebar, closeNotePop, decorateFields });

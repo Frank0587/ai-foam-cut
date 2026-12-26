@@ -636,7 +636,7 @@
     L.push('0', 'ENDSEC', '0', 'EOF');
     return L.join('\n');
   }
-  function base() { return ((state.projectName || 'rumpf').replace(/[^\w\-]+/g, '_')) || 'rumpf'; }
+  function base() { return (((state.projectName || 'rumpf').replace(/[^\w\-]+/g, '_')) || 'rumpf') + (window.RumpfPro && RumpfPro.canopyTypes ? RumpfPro.canopyTypes.file() : ''); }
   function save(name, data, mime, which) { if (typeof App.download === 'function') App.download(name, data, mime, which); else if (App.anchorDownload) App.anchorDownload(name, data, mime); }
   function exportDxf() { const r = build(); if (!r || !r.parts || !r.parts.length) { alert(T('Keine Teile.')); return; } save(base() + '_rumpf_spanten.dxf', dxf(r), 'application/dxf', 'svDxf'); }
   function exportCsv() {

@@ -15,6 +15,9 @@
  *     Teil wählt man in der Vorschau das Format: 3MF (EINE Datei, jedes Teil ein eigenes Objekt mit
  *     Namen — Slicer behalten die Teile getrennt) oder STL (eine Datei je Teil, Ordner-Dialog).
  *     opt.name = Dateiname der 3MF (sonst gemeinsamer Anfang der Teilnamen).
+ *     opt.panel = { title?, build(el, setList) }: eigene Einstellungen über der Dateiliste (z. B. formdruck.js);
+ *     setList(neueListe, dateiname?) tauscht die Teile in der offenen Vorschau aus.
+ *     Eintrag mit tint = { from: Dreieck, col: [r,g,b] }: ab diesem Dreieck in eigener Farbe.
  *     opt.fmt = '3mf' | 'stl': Format vorwählen (sonst zuletzt gewähltes); mit '3mf' auch für EIN Teil.
  *   - App.make3MF(list): 3MF-Datei (ArrayBuffer) aus [{ name, v | data }].
  *
@@ -100,6 +103,7 @@
       + '#stlPrevModal .sp-view{flex:1;min-width:0;position:relative;overflow:hidden;background:var(--bg2,#0c0f13)}'
       + '#stlPrevModal .sp-view canvas{position:absolute;inset:0;width:100%;height:100%;display:block}'
       + '#stlPrevModal .sp-side{width:270px;border-left:1px solid var(--line);overflow:auto;padding:8px 10px;font-size:12px}'
+      + '#stlPrevModal .sp-side.wide{width:340px}#stlPrevModal .sp-side.wide .sp-panel{border-bottom:1px solid var(--line);padding-bottom:8px;margin-bottom:6px}'
       + '#stlPrevModal .sp-file{display:flex;gap:7px;align-items:flex-start;padding:6px 4px;border-radius:5px;cursor:pointer}'
       + '#stlPrevModal .sp-file:hover{background:var(--panel2)}'
       + '#stlPrevModal .sp-file.off{opacity:.45}'
@@ -119,12 +123,12 @@
     css();
     const bd = document.createElement('div'); bd.className = 'modal-backdrop'; bd.id = 'stlPrevModal';
     bd.innerHTML = '<div class="modal"><div class="head"><h2 class="sp-title"></h2><span style="flex:1"></span><button class="close-x sp-x">×</button></div>'
-      + '<div class="sp-main"><div class="sp-view"><canvas class="sp-gl"></canvas><canvas class="sp-ov"></canvas><div class="sp-hint"></div></div><div class="sp-side"></div></div>'
+      + '<div class="sp-main"><div class="sp-view"><canvas class="sp-gl"></canvas><canvas class="sp-ov"></canvas><div class="sp-hint"></div></div><div class="sp-side"><div class="sp-panel"></div><div class="sp-files"></div></div></div>'
       + '<div class="foot"><span class="sp-sum"></span><label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px"><input type="checkbox" class="sp-back" checked> <span class="sp-backl"></span></label>'
       + '<select class="sp-fmt" style="font-size:12px"></select><button class="sp-cancel"></button><button class="primary sp-save"></button></div></div>';
     document.body.appendChild(bd);
     const q = s => bd.querySelector(s);
-    dom = { bd, title: q('.sp-title'), x: q('.sp-x'), view: q('.sp-view'), gl: q('.sp-gl'), ov: q('.sp-ov'), hint: q('.sp-hint'), side: q('.sp-side'), sum: q('.sp-sum'), back: q('.sp-back'), backl: q('.sp-backl'), cancel: q('.sp-cancel'), save: q('.sp-save'), fmt: q('.sp-fmt') };
+    dom = { bd, title: q('.sp-title'), x: q('.sp-x'), view: q('.sp-view'), gl: q('.sp-gl'), ov: q('.sp-ov'), hint: q('.sp-hint'), sidebar: q('.sp-side'), panel: q('.sp-panel'), side: q('.sp-files'), sum: q('.sp-sum'), back: q('.sp-back'), backl: q('.sp-backl'), cancel: q('.sp-cancel'), save: q('.sp-save'), fmt: q('.sp-fmt') };
     dom.fmt.onchange = () => { V.fmt = dom.fmt.value; try { localStorage.setItem('hw_multiFmt', V.fmt); } catch (e) {} saveLabel(); };
     dom.x.title = T('Abbrechen (Esc)');
     dom.back.onchange = () => { V.showBack = dom.back.checked; draw(); };
@@ -134,7 +138,7 @@
     window.addEventListener('keydown', e => {
       if (!bd.classList.contains('open')) return;
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(false); }
-      else if (e.key === 'Enter' && !(document.activeElement && document.activeElement.tagName === 'INPUT')) { e.preventDefault(); e.stopPropagation(); close(true); }
+      else if (e.key === 'Enter' && !(document.activeElement && /^(INPUT|SELECT|BUTTON)$/.test(document.activeElement.tagName) && document.activeElement !== dom.save)) { e.preventDefault(); e.stopPropagation(); close(true); }
     }, true);
     bindMouse(dom.ov);
     if (window.ViewCube && ViewCube.midDbl) ViewCube.midDbl(dom.ov, (x, y) => setPivotAt(x, y));
@@ -250,7 +254,10 @@
       gl.uniform1f(prog.u.uR, V.R); gl.uniform1f(prog.u.uBack, V.showBack ? 1 : 0);
       for (const f of V.files) {
         if (!f.on || !f.vao) continue;
-        gl.uniform3fv(prog.u.uCol, f.col); gl.bindVertexArray(f.vao); gl.drawArrays(gl.TRIANGLES, 0, f.v.length / 3);
+        gl.uniform3fv(prog.u.uCol, f.col); gl.bindVertexArray(f.vao); 
+        const nv = f.v.length / 3, k = f.tint ? Math.min(nv, f.tint.from * 3) : nv;
+        gl.drawArrays(gl.TRIANGLES, 0, k);
+        if (k < nv) { gl.uniform3fv(prog.u.uCol, f.tint.col); gl.drawArrays(gl.TRIANGLES, k, nv - k); }
       }
       gl.bindVertexArray(null);
     } else draw2d(o, M);
@@ -268,7 +275,7 @@
       for (let t = 0; t < n; t += st) {
         const i = t * 9, a = proj(v[i], v[i + 1], v[i + 2], M), b = proj(v[i + 3], v[i + 4], v[i + 5], M), c = proj(v[i + 6], v[i + 7], v[i + 8], M);
         const cr = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-        tris.push({ a, b, c, d: a.d + b.d + c.d, back: cr > 0, col: f.col, lit: Math.min(1, Math.abs(cr) / (Math.hypot(b.x - a.x, b.y - a.y) * Math.hypot(c.x - a.x, c.y - a.y) + 1e-9)) });
+        tris.push({ a, b, c, d: a.d + b.d + c.d, back: cr > 0, col: f.tint && t >= f.tint.from ? f.tint.col : f.col, lit: Math.min(1, Math.abs(cr) / (Math.hypot(b.x - a.x, b.y - a.y) * Math.hypot(c.x - a.x, c.y - a.y) + 1e-9)) });
       }
     }
     tris.sort((p, q) => p.d - q.d);
@@ -352,8 +359,29 @@
   }
   // fmt ('3mf' | 'stl', optional): vorgewählte Format-Auswahl, z. B. vom Knopf „… als 3MF exportieren“.
   // Mit fmt '3mf' gibt es die Formatwahl auch für ein einzelnes Teil.
-  function open(list, multi, fmt) {
+  function open(list, multi, fmt, panel) {
     build();
+    V.ownTitle = false; setFiles(list, multi, fmt);
+    resetView();
+    V.list = list; V.outName = null;
+    dom.panel.innerHTML = ''; dom.sidebar.classList.toggle('wide', !!panel);
+    if (panel) panel.build(dom.panel, (l, name) => {
+      if (!V.resolve && !dom.bd.classList.contains('open')) return;
+      freeGl(); V.list = l; if (name) V.outName = name; setFiles(l, multi, V.multi ? V.fmt : fmt); show();
+    });
+    if (panel && panel.title) dom.title.textContent = T(panel.title);
+    V.ownTitle = !!(panel && panel.title);
+    dom.hint.textContent = T('Links ziehen = drehen · rechts ziehen = verschieben · Rad = Zoom · Doppelklick = Ansicht zurücksetzen');
+    dom.backl.textContent = T('Rückseiten rot');
+    dom.back.checked = V.showBack;
+    dom.cancel.textContent = T('Abbrechen');
+    dom.bd.classList.add('open');
+    show();
+    requestAnimationFrame(() => dom.save.focus());
+    return new Promise(res => { V.resolve = res; });
+  }
+  // Dateien, Formatwahl, Hüllbox und Titel aus der Liste (Kamera bleibt)
+  function setFiles(list, multi, fmt) {
     V.multi = !!multi && (list.length > 1 || fmt === '3mf');
     if (V.multi) {
       let f = fmt || '3mf'; if (!fmt) try { f = localStorage.getItem('hw_multiFmt') || '3mf'; } catch (e) {}
@@ -366,7 +394,7 @@
     dom.fmt.style.display = V.multi ? '' : 'none';
     const files = list.map((it, i) => {
       const v = toVerts(it.data != null ? it.data : (it.v || (it.mesh && it.mesh.v)));
-      return { name: it.name || 'modell.stl', v, bytes: it.data != null ? bytesOf(it.data) : 84 + v.length / 9 * 50, bb: boundsOf(v), col: COLORS[i % COLORS.length], on: true, check: undefined };
+      return { name: it.name || 'modell.stl', v, bytes: it.bytes ? it.bytes : it.data != null ? bytesOf(it.data) : 84 + v.length / 9 * 50, bb: boundsOf(v), tint: it.tint, col: COLORS[i % COLORS.length], on: true, check: undefined };
     });
     V.files = files;
     const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
@@ -375,17 +403,15 @@
     V.bb = okB ? { mn, mx } : null;
     V.mc = okB ? mn.map((m, k) => (m + mx[k]) / 2) : [0, 0, 0];
     V.R = okB ? (Math.hypot(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]) / 2 || 1) : 1;
-    resetView();
-    dom.title.textContent = T('STL-Vorschau') + ' — ' + (files.length > 1 ? files.length + ' ' + T('Dateien') : files[0].name);
-    dom.hint.textContent = T('Links ziehen = drehen · rechts ziehen = verschieben · Rad = Zoom · Doppelklick = Ansicht zurücksetzen');
-    dom.backl.textContent = T('Rückseiten rot');
-    dom.back.checked = V.showBack;
-    dom.cancel.textContent = T('Abbrechen');
+    V.ownTitle || (dom.title.textContent = T(/\.obj$/i.test(files[0].name) ? 'OBJ-Vorschau' : 'STL-Vorschau') + ' — ' + (files.length > 1 ? files.length + ' ' + T('Dateien') : files[0].name));
     saveLabel();
-    dom.bd.classList.add('open');
+  }
+  // Hochladen, zeichnen, Kanten prüfen
+  function show() {
+    const files = V.files;
     if (initGl()) for (const f of files) upload(f);
     sideList(); summary();
-    requestAnimationFrame(() => { draw(); dom.save.focus(); });
+    requestAnimationFrame(draw);
     // Kantenprüfung nach dem ersten Bild, Datei für Datei
     let i = 0;
     const step = () => {
@@ -395,7 +421,6 @@
       sideList(); setTimeout(step, 0);
     };
     setTimeout(step, 60);
-    return new Promise(res => { V.resolve = res; });
   }
 
   // Warteschlange: mehrere Exporte hintereinander (z. B. „Alle Segmente“) zeigen ihre Vorschau nacheinander.
@@ -415,7 +440,8 @@
     if (!list.length) return;
     const buf = it => it.data != null ? it.data : stlBinary(it.v || it.mesh.v);
     return enqueue(async () => {
-      if (!(await open(list, true, opt.fmt))) return;
+      if (!(await open(list, true, opt.fmt, opt.panel))) return;
+      list = V.list; if (V.outName) opt = Object.assign({}, opt, { name: V.outName });
       if (list.length === 1 && V.fmtUsed !== '3mf') { await rawDownload(list[0].name, buf(list[0]), 'model/stl', which); return; }
       if (V.fmtUsed === '3mf') {
         const nm = (opt.name || commonName(list)).replace(/\.(stl|3mf)$/i, '') + '.3mf';

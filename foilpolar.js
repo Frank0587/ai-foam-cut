@@ -784,6 +784,7 @@
       ok.forEach(r => r.pol.pts.forEach(p => lines.push([r.P.name, r.Re, r.type, p.alpha, Math.round(p.Re), p.cl.toFixed(4), isFinite(p.cd) ? p.cd.toFixed(5) : '', isFinite(p.cm) ? p.cm.toFixed(4) : '',
         isFinite(gz(p)) ? gz(p).toFixed(2) : '', isFinite(p.xtrU) ? p.xtrU.toFixed(3) : '', isFinite(p.xtrL) ? p.xtrL.toFixed(3) : ''].join(';'))));
       const text = '\ufeff' + lines.join('\r\n'), name = 'Profilpolaren.csv';
+      if (App.exportPreview && !(await App.exportPreview(name, text, 'text/csv'))) return;
       try {
         if (window.showSaveFilePicker) {
           const opts = Object.assign({ suggestedName: name, types: [{ description: 'CSV', accept: { 'text/csv': ['.csv'] } }] },

@@ -7,7 +7,7 @@
 (function () {
   'use strict';
   const { state, T } = App;
-  const TABS = new Set(['cockpit', 'decal', 'fraese', 'ausschnitt', 'schrift', 'form', 'vbf', 'ballast', 'srvr', 'rprob', 'rpss', 'model', 'stegh', 'servo', 'flz', 'tfst', 'bau', 'lam', 'rot', 'avl']);
+  const TABS = new Set(['ausl', 'svgl', 'cockpit', 'decal', 'fraese', 'ausschnitt', 'schrift', 'form', 'vbf', 'ballast', 'srvr', 'vak', 'akkuw', 'mspt', 'kimp', 'sschl', 'pend', 'skup', 'helg', 'trnb', 'rprob', 'rpss', 'model', 'stegh', 'servo', 'flz', 'tfst', 'bau', 'lam', 'rot', 'avl', 'sauto']);
   // „Aerodynamik“ läuft nur mit, solange dort das Profilmenü offen ist (avlfoil.js): für die übrigen Eingaben gibt es dort kein Rückgängig.
   const has = t => TABS.has(t) || (t === 'aero' && !!(window.AvlFoil && AvlFoil.menuOn && AvlFoil.menuOn('aero')));
   const MAX_STEPS = 100, MAX_KEY_SIZE = 5e6;   // größere Werte (eingebettete Netze/Bilder) laufen nicht mit
