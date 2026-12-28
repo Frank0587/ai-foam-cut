@@ -2,7 +2,7 @@ try:
     import xfoilrun       # XFOIL-Anbindung fuer die Profilpolaren (/__xfoil__)
 except Exception:
     xfoilrun = None
-import sys, os, json, glob, http.server, socketserver, threading, webbrowser, datetime, ctypes, urllib.parse
+import sys, os, json, glob, http.server, socketserver, threading, webbrowser, datetime, ctypes, urllib.parse, subprocess
 
 # --- Ablaufdatum: App funktioniert nach diesem Datum nicht mehr ---
 # None = kein Ablaufdatum. Fuer die freie Fassung IMMER None: eine GPL-Fassung
@@ -170,6 +170,28 @@ def native_save(name, data, again=None):
         except Exception as e:
             return {"ok": False, "error": str(e), "path": path}
 
+def _chrome_path():
+    """Pfad zur Chrome-Executable suchen (Windows/macOS/Linux)."""
+    import shutil
+    for name in ("chrome", "google-chrome", "chromium", "chromium-browser"):
+        p = shutil.which(name)
+        if p:
+            return p
+    candidates = []
+    if os.name == "nt":
+        for base in (os.environ.get("PROGRAMFILES"), os.environ.get("PROGRAMFILES(X86)"),
+                     os.environ.get("LOCALAPPDATA")):
+            if base:
+                candidates.append(os.path.join(base, "Google", "Chrome", "Application", "chrome.exe"))
+    elif sys.platform == "darwin":
+        candidates.append("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    else:
+        candidates += ["/usr/bin/google-chrome", "/usr/bin/chromium-browser", "/usr/bin/chromium"]
+    for c in candidates:
+        if c and os.path.isfile(c):
+            return c
+    return None
+
 def open_browser(url):
     """Browser oeffnen. Unter Linux setzt PyInstaller LD_LIBRARY_PATH auf die
     eigenen Bibliotheken - ein Browser, der das erbt, stuerzt ab oder startet
@@ -180,6 +202,13 @@ def open_browser(url):
             os.environ["LD_LIBRARY_PATH"] = orig
         else:
             os.environ.pop("LD_LIBRARY_PATH", None)
+    chrome = _chrome_path()
+    if chrome:
+        try:
+            subprocess.Popen([chrome, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        except Exception:
+            pass
     webbrowser.open(url)
 
 def check_expiry():
