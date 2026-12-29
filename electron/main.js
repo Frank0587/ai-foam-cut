@@ -294,6 +294,7 @@ function createMainWindow(startUrl) {
       nodeIntegration: false,
       spellcheck: false,
       backgroundThrottling: false,
+      preload: path.join(__dirname, 'preload-telnet.js'),
     },
   });
   setAppMenu();
@@ -307,6 +308,32 @@ function createMainWindow(startUrl) {
     if (level >= 3) crashLog('JS-Fehler', { msg: msg, src: src, line: line });
   });
   setupSerial(win.webContents.session, win);
+
+  // Telnet bridge fuer GRBL ueber TCP.
+  const net = require('net');
+  let telnetSocket = null;
+  ipcMain.handle('telnet:connect', async function (_e, host, port) {
+    return new Promise(function (resolve) {
+      try { if (telnetSocket) { telnetSocket.destroy(); telnetSocket = null; } } catch (e) {}
+      const s = new net.Socket();
+      telnetSocket = s;
+      s.setEncoding('utf8');
+      s.connect(port, host, function () { resolve({ ok: true }); });
+      s.on('data', function (d) { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('telnet:data', d); });
+      s.on('close', function () { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('telnet:close', 'closed'); telnetSocket = null; });
+      s.on('error', function (err) { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('telnet:close', String(err && err.message || err)); telnetSocket = null; });
+    });
+  });
+  ipcMain.handle('telnet:write', async function (_e, data) {
+    if (!telnetSocket) return { ok: false };
+    telnetSocket.write(data);
+    return { ok: true };
+  });
+  ipcMain.handle('telnet:disconnect', async function () {
+    try { if (telnetSocket) telnetSocket.destroy(); } catch (e) {}
+    telnetSocket = null;
+    return { ok: true };
+  });
 
   // Externe Links (Forum, Hilfe) im echten Browser oeffnen, nicht in der App;
   win.webContents.setWindowOpenHandler(function (d) {

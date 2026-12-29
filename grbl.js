@@ -56,6 +56,34 @@
       pend.forEach(p => { try { p(reason); } catch (e) {} });
     }
 
+    async connectTelnet(host, port) {
+      if (!window.telnet) throw new Error(T('Telnet nur in der Electron-App verfuegbar.'));
+      const r = await window.telnet.connect(host, port);
+      if (!r || !r.ok) throw new Error(T('Telnet-Verbindung fehlgeschlagen.'));
+      this.port = null;
+      this.writer = { write: async (data) => { try { await window.telnet.write(new TextDecoder().decode(data)); } catch (e) {} } };
+      this.buf = ''; this.streaming = false; this.paused = false;
+      this.lastState = ''; this.lastPins = ''; this.banner = '';
+      this.flushPending('error:disconnected');
+      this.connected = true;
+      const dec = new TextDecoder();
+      window.telnet.onData((d) => {
+        if (!this.connected) return;
+        this.buf += d;
+        let idx;
+        while ((idx = this.buf.indexOf('\n')) >= 0) {
+          const line = this.buf.slice(0, idx).trim();
+          this.buf = this.buf.slice(idx + 1);
+          if (line) this._dispatch(line);
+        }
+      });
+      window.telnet.onClose(() => { if (this.connected) { this.connected = false; this.onConsole(T('Telnet-Verbindung geschlossen.'), 'err'); } });
+      this._pollTimer = setInterval(() => this.rt('?'), STATUS_POLL_MS);
+      this.ov = { f: 100, s: 100 }; this._ovT = performance.now();
+      await this.rt(0x90); await this.rt(0x99);
+      const name = this.banner ? this.banner.replace(/\s*\[.*$/, '') : (host + ':' + port);
+      this.onConsole(T('Verbunden (') + name + T(') via Telnet.'), 'sys');
+    }
     async connect(baud) {
       if (!('serial' in navigator))
         throw new Error(T('Web Serial nicht verfügbar. Bitte Chrome oder Edge verwenden (nicht Firefox/Safari).'));
@@ -129,6 +157,7 @@
       this.connected = false;
       this.buf = '';
       this.flushPending('error:disconnected');    // hängende Wartende freigeben
+      try { if (window.telnet) await window.telnet.disconnect(); } catch (e) {}
       try { await this.reader.cancel(); } catch (e) {}
       try { this.reader.releaseLock(); } catch (e) {}
       // abort() verwirft noch nicht geschriebene Bytes. Ohne das schlägt
@@ -1590,7 +1619,18 @@
     }
 
     // GRBL-Einstellungen ($$-Menü des Boards)
-    $('#mSettingsBtn').onclick = openSettings;
+    $('#mTelnet').onclick = async () => {
+      if (grbl.connected) { await grbl.disconnect(); $('#mConnect').textContent = T('Port wählen & verbinden'); return; }
+      const host = ($('#telHost')||{value:''}).value.trim() || 'fluidnc.local';
+      const port = parseInt(($('#telPort')||{value:'23'}).value.trim(), 10) || 23;
+      if (!host) return;
+      try {
+        await grbl.connectTelnet(host.trim(), port);
+        $('#mConnect').textContent = T('Trennen');
+        syncOvUi();
+        try { await grbl.send('$$'); } catch (e) {}
+      } catch (e) { log(e.message, 'err'); alert(e.message); }
+    };
     $('#setClose').onclick = closeSettings;
     $('#grblSettings').addEventListener('click', e => { if (e.target.id === 'grblSettings') closeSettings(); });
     document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSettings(); });
