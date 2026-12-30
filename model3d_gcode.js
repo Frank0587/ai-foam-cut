@@ -48,10 +48,13 @@
     const c = note(o, m);
     return 'G1 ' + parts.join(' ') + ' F' + m.F + (c ? ' ; ' + c : '');
   }
-  // Drahtheizung EIN: S-Wert (auf $30 skaliert) aus mgOpt, sonst roher Prozentwert.
+  // Drahtheizung EIN: intern S = mA (aus mgOpt.heatS, sonst roher mA-Wert);
+  // extern Relais-S. Kommentar zeigt Ampere bzw. Relais-Pegel in %.
   function wireOn(o, heat) {
-    const s = o.heatS != null ? o.heatS : Math.round(heat);
-    return 'M3 S' + s + ' ; ' + T('Draht ein') + ' (' + (+heat).toFixed(0) + ' %)';
+    const id = App.matIdFor('model');
+    const s = o.heatS != null ? o.heatS : App.wireSForHeat(id, heat);
+    const txt = App.matExtPower(id) ? T(' Relais ') + heat + ' %' : App.fmtHeatA(heat);
+    return 'M3 S' + s + ' ; ' + T('Draht ein') + ' (' + txt + ')';
   }
   function segmentText(r) {
     const o = r.opt, mt = r.meta, ki = mt.kerfInfo, out = [];

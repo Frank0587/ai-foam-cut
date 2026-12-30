@@ -16,11 +16,10 @@
   // Heizungs-Kalibrierpunkt) aus dem Vorschub interpoliert.
   function heatNote() {
     const mid = App.matIdFor();
-    if (App.matExtPower && App.matExtPower(mid))
-      return T(' % (Relais — externes Netzteil einstellen: ') + App.extPowerText(mid) + ')';
+    if (App.matExtPower && App.matExtPower(mid)) return '';
     return App.heatPair(mid).varies
-      ? T(' % (aus Kalibrierung langsam/schnell für Vorschub ') + state.cfg.feed + ' mm/min)'
-      : T(' % (konstant während des Schnitts)');
+      ? T(' (aus Kalibrierung langsam/schnell für Vorschub ') + state.cfg.feed + ' mm/min)'
+      : T(' (konstant während des Schnitts)');
   }
   /* Pause an der Nase (Holmschnitt nach der Oberseite): Der Draht muss NOSE_CLEAR mm vor
    * dem Profil stehen, sonst brennt er sich dort ein. Liefert den nötigen Versatz je Turm
@@ -414,8 +413,8 @@
     em('G21 ; mm'); em('G90 ; absolut');
     if (opt.matNote) em(opt.matNote);
     if (opt.wireHeat != null) {
-      em('; ' + T('Drahtheizung: ') + opt.wireHeat + (opt.wireNote || T(' % (konstant während des Schnitts)')));
-      em('M3 S' + (opt.wireS != null ? opt.wireS : (+opt.wireHeat).toFixed(0)) + ' ; Drahtheizung EIN');
+      em('; ' + T('Drahtheizung: ') + App.heatText(App.matIdFor(), opt.wireHeat) + (opt.wireNote || ''));
+      em('M3 S' + (opt.wireS != null ? opt.wireS : App.wireSForHeat(App.matIdFor(), opt.wireHeat)) + ' ; Drahtheizung EIN');
     }
     if (opt.header) opt.header.split('\n').forEach(l => em(l));
     em(`G0 ${ax.x}${f(0)} ${ax.y}${f(0)} ${ax.u}${f(0)} ${ax.v}${f(0)} ; `
@@ -487,7 +486,7 @@
     em(App.matNote());
     const heat = App.currentHeat();
     // Draht nur einschalten, wenn er schon beim Rauffahren heiß sein soll.
-    if (heat != null && upHeat) em('M3 S' + App.currentWireS() + ' ; Draht EIN (rauffahren, ' + (+heat).toFixed(0) + ' %)');
+    if (heat != null && upHeat) em('M3 S' + App.wireSForHeat(App.matIdFor(), heat) + ' ; Draht EIN (rauffahren, ' + App.heatText(App.matIdFor(), heat) + ')');
     g0(0, 0, 'Start am Maschinennullpunkt (X0/Y0)');
     // Positionieren mit Versatz: immer Eilgang/Max-Vorschub, Draht aus.
     const gPos = (x, y, c) => rapid > 0 ? g1(x, y, rapid, c) : g0(x, y, c);
@@ -503,7 +502,7 @@
     em('M0 ; AUTO-PAUSE: auf Höhe erreicht. Im Reiter „Schneiden" auf „Fortsetzen" drücken');
     // Nach Fortsetzen: Heizung EIN und aufheizen — direkt vor dem Abwärtsschnitt.
     // Aufheizzeit nach der Pause (Draht war aus) fügt applyPauseReheat ein.
-    if (heat != null) em('M3 S' + App.currentWireS() + ' ; Draht EIN (nach Fortsetzen, ' + (+heat).toFixed(0) + ' %)');
+    if (heat != null) em('M3 S' + App.wireSForHeat(App.matIdFor(), heat) + ' ; Draht EIN (nach Fortsetzen, ' + App.heatText(App.matIdFor(), heat) + ')');
     g1(xBot, 0, feed, T('runter auf Y0 (Winkel ') + gp.angle + '°)');
     if (over > 0) g1(xEnd, yEnd, feed, T('Überfahrt unter Y0 (sicher durchschneiden, bis Y ') + (-over) + ' mm)');
     const dwl = +state.material.meltDwell || 0;
@@ -518,7 +517,7 @@
       // EIN mit Vorschub, Eilgang = Draht AUS), dort waagrecht auf X0, dann runter auf Y0.
       const wireOn = heat != null && !pauseAfter;          // läuft der Draht gerade?
       if (wireOn && !upCut) em('M5 ; ' + T('Draht AUS (rauf in der Fuge)'));
-      if (heat != null && pauseAfter && upCut) em('M3 S' + App.currentWireS() + ' ; ' + T('Draht EIN (rauf in der Fuge, ') + (+heat).toFixed(0) + ' %)');
+      if (heat != null && pauseAfter && upCut) em('M3 S' + App.wireSForHeat(App.matIdFor(), heat) + ' ; ' + T('Draht EIN (rauf in der Fuge, ') + App.heatText(App.matIdFor(), heat) + ')');
       gUp(xRet, retY, retPath ? T('Schneideweg zurück: in der Fuge rauf auf Höhe') : T('in der Schnittfuge rauf auf Sicherheitshöhe ') + retY + ' mm');
       if (heat != null && upCut) em('M5 ; Draht AUS');
       gPos(0, retY, retPath ? T('oben waagrecht zurück auf X0') : T('waagrecht zurück auf X0 (Sicherheitshöhe ') + retY + ' mm)');
@@ -565,7 +564,7 @@
     em('F' + feed.toFixed(0) + ' ; Startvorschub setzen');
     em(App.matNote());
     const heat = App.currentHeat();
-    const wireOn = () => { if (heat != null) em('M3 S' + App.currentWireS() + ' ; Draht EIN (' + (+heat).toFixed(0) + ' %)'); };
+    const wireOn = () => { if (heat != null) em('M3 S' + App.wireSForHeat(App.matIdFor(), heat) + ' ; Draht EIN (' + App.heatText(App.matIdFor(), heat) + ')'); };
     // Ablauf-Wahl nur bei „Auf Höhe ablängen": rapidCut = Eilgang über die Oberkante
     // hin, Schnitt zurück; cutRapid = Schnitt hin, Eilgang im Spalt zurück (Standard);
     // cutCut = Schnitt hin und zurück. „Ober-/Unterseite" hat einen festen Ablauf.
@@ -662,13 +661,13 @@
     const g1 = (x, y, c) => em(`G1 ${ax.x}${f(x)} ${ax.y}${f(y)} ${ax.u}${f(x)} ${ax.v}${f(y)} F${feed.toFixed(0)}` + (c ? ' ; ' + c : ''));
     em('; ==== HotWing – Abbrand-Kalibrierung ====');
     em('; ' + T('Werkstoff ') + T(App.matField(id, 'name', id)) + ' · ' + ptName + T(' · Vorschub ') + feed + ' mm/min'
-      + T(' · Heizung ') + heat + ' %');
+      + T(' · Heizung ') + App.heatText(id, heat));
     em('; ' + T('Testrechteck ') + L + ' × ' + Hh + T(' mm · Anzahl ') + n + (n > 1 ? T(' (Abstand ') + gap + T(' mm)') : '')
       + T(' · unterstes ') + yBase + T(' mm über Y0 · ') + (cb.withKerf ? T('MIT Abbrand ') + kerf.toFixed(2) + T(' mm komp.') : T('OHNE Abbrand (Rohschnitt)')));
     em('; Ablauf je Viereck: horizontale Anfahrt von X0 (Nullpunkt) → oben → rechts runter → unten → links hoch (schließen) → zurück auf X0 → vertikal zum nächsten.');
     em('; Nach dem Schnitt Ist-Maße messen: Abbrand = Nennmaß − Istmaß (ohne Komp.).');
     em('G21 ; mm'); em('G90 ; absolut');
-    if (heat != null) em('M3 S' + App.wireSFor(heat) + ' ; Draht EIN (' + (+heat).toFixed(0) + ' %)');
+    if (heat != null) em('M3 S' + App.wireSForHeat(id, heat) + ' ; Draht EIN (' + App.heatText(id, heat) + ')');
     g0(0, 0, 'Start am Maschinennullpunkt');
     g0(0, safeY, 'hoch auf Sicherheitshöhe');
     g0(0, rects[0].yTop, 'auf Höhe des obersten Vierecks (am Nullpunkt X0)');
@@ -793,7 +792,7 @@
     em('; ' + T('erzeugt: ') + new Date().toISOString());
     em('G21 ; mm'); em('G90 ; absolut');
     em(App.matNote());
-    if (heat != null) { em('M3 S' + App.currentWireS() + ' ; ' + T('Drahtheizung EIN (') + heat + ' %)'); }
+    if (heat != null) em('M3 S' + App.wireSForHeat(App.matIdFor(), heat) + ' ; ' + T('Drahtheizung EIN (') + App.heatText(App.matIdFor(), heat) + ')');
     if (state.cfg.header) state.cfg.header.split('\n').forEach(l => em(l));
     em(`G0 ${ax.x}${f(0)} ${ax.y}${f(0)} ${ax.u}${f(0)} ${ax.v}${f(0)} ; Start am Maschinennullpunkt (hinten/unten)`);
     // --- Konstanter Schalenrand: VOR dem Profilschnitt zwei planare Vertikal-
@@ -1097,7 +1096,7 @@
     if (!text || !App.matExtPower || !App.matExtPower(mid)) return text;
     return '; ' + T('Externes Netzteil einstellen auf') + ': ' + App.extPowerText(mid)
       + ' (' + T('Werkstoff') + ' ' + App.matField(mid, 'name', mid) + ')\n'
-      + '; ' + T('Heizstromausgang schaltet das Relais') + ' (M3 S' + App.wireSFor(App.relayLevel(mid)) + ' = ' + App.relayLevel(mid) + ' %)\n'
+      + '; ' + T('Heizstromausgang schaltet das Relais') + ' (M3 S' + App.relaySFor(App.relayLevel(mid)) + ' = ' + App.relayLevel(mid) + ' % Relais-Pegel)\n'
       + text;
   }
 

@@ -392,12 +392,12 @@
     wrap.style.cssText = 'display:flex;align-items:stretch;gap:3px;min-width:0';
     input.style.flex = '1'; input.style.minWidth = '0';
     const bump = dir => {
-      const cur = opt.re ? window.parseRe(input.value) : parseNum(input.value);
+      const cur = opt.re ? window.parseRe(input.value) : parseNum(input.value) * (opt.rawPerDisp || 1);
       let v = (isNaN(cur) ? 0 : cur) + dir * step;
       v = opt.int ? Math.round(v) : Math.round(v * Math.pow(10, dp)) / Math.pow(10, dp);
       if (opt.min != null) v = Math.max(opt.min, v);
       if (opt.max != null) v = Math.min(opt.max, v);
-      input.value = opt.re ? window.fmtRe(v) : v;
+      input.value = opt.fmt ? opt.fmt(v) : (opt.re ? window.fmtRe(v) : v);
       input.dispatchEvent(new Event('input', { bubbles: true }));
       input.dispatchEvent(new Event('change', { bubbles: true }));
     };
@@ -452,10 +452,14 @@
     // Dezimaltrenner eingegeben werden können (type=number blockiert je nach
     // Browser-Locale eines der beiden Zeichen).
     const i = document.createElement('input'); i.type = 'text'; i.inputMode = 'decimal';
-    if (opt.step) i.step = opt.step; if (opt.min != null) i.min = opt.min; if (opt.max != null) i.max = opt.max;
     // opt.re: Re-Zahl mit k/M (z. B. „150k"), siehe parseRe/fmtRe in core.js
-    i.value = opt.re ? window.fmtRe(get()) : get();
-    if (opt.re) i.inputMode = 'text';
+    // opt.dispMin/dispMax/dispStep: Min./Max./Schritt in Anzeigeeinheiten (z. B. A);
+    // ohne diese werden opt.min/max/step als Anzeige-Werte benutzt.
+    const dispMin = opt.dispMin != null ? opt.dispMin : opt.min;
+    const dispMax = opt.dispMax != null ? opt.dispMax : opt.max;
+    const dispStep = opt.dispStep != null ? opt.dispStep : opt.step;
+    if (dispStep) i.step = dispStep; if (dispMin != null) i.min = dispMin; if (dispMax != null) i.max = dispMax;
+    i.value = opt.re ? window.fmtRe(get()) : (opt.fmt ? opt.fmt(get()) : get());
     if (opt.re) i.title = T('k = Tausend, M = Million (z. B. 150k)');
     if (opt.readonly) {
       i.readOnly = true; i.tabIndex = -1;
@@ -465,7 +469,7 @@
     }
     // src (2. Argument des Setters): 'enter' | 'blur' | 'spin' | 'input' — damit
     // ein Reiter z. B. nur bei Enter neu rechnen kann (Aerodynamik)
-    const commit = src => { let v = opt.re ? window.parseRe(i.value) : parseNum(i.value); if (isNaN(v)) return; if (opt.int) v = Math.round(v); set(v, src); if (!opt.norender) render(); };
+    const commit = src => { let v = opt.re ? window.parseRe(i.value) : parseNum(i.value) * (opt.rawPerDisp || 1); if (isNaN(v)) return; if (opt.int) v = Math.round(v); set(v, src); if (!opt.norender) render(); };
     if (opt.enter || opt.re) {          // Re: „150“ nicht schon vor dem „k“ übernehmen
       // Wert erst mit Enter (oder beim Verlassen des Felds) übernehmen – für
       // Setter, die die Sidebar neu aufbauen und sonst das Tippen unterbrechen.
@@ -476,7 +480,7 @@
       i.onchange = e => go(e.isTrusted ? 'blur' : 'spin'); i.onblur = () => go('blur');
     } else i.oninput = () => commit('input');
     row.appendChild(l);
-    row.appendChild(wrapWithSpinner(i, { step: opt.step, min: opt.min, max: opt.max, int: opt.int, re: opt.re }));
+    row.appendChild(wrapWithSpinner(i, { step: opt.step, min: opt.min, max: opt.max, int: opt.int, re: opt.re, fmt: opt.fmt, rawPerDisp: opt.rawPerDisp }));
     body.appendChild(row);
     return i;
   }
@@ -2641,70 +2645,76 @@
     mdb.body.appendChild(matBtns);
 
     if (matOpts.length) {
-    subhead(mdb.body, 'Abbrand-Kalibrierung (Vorschub ↔ Spalt)');
-    hint(mdb.body, 'Zwei Stützpunkte je Werkstoff: bei langsamem Vorschub breiterer Spalt, bei '
-      + 'schnellem schmaler. Der WIRKSAME Abbrand folgt dem im G-Code eingegebenen Vorschub '
-      + '(zwischen den Stützpunkten interpoliert). Bei Trapezflächen läuft die kürzere Rippe '
-      + 'langsamer -> dort größerer Abbrand.');
-    hint(mdb.body, 'Die Wahl der Abbrand-Berechnungsmethode steht jetzt direkt im jeweiligen '
-      + 'Design (Kerndesign, Negativschalendesign, DXF-Formen).');
+      subhead(mdb.body, 'Abbrand-Kalibrierung (Vorschub ↔ Spalt)');
+      hint(mdb.body, 'Zwei Stützpunkte je Werkstoff: bei langsamem Vorschub breiterer Spalt, bei '
+        + 'schnellem schmaler. Der WIRKSAME Abbrand folgt dem im G-Code eingegebenen Vorschub '
+        + '(zwischen den Stützpunkten interpoliert). Bei Trapezflächen läuft die kürzere Rippe '
+        + 'langsamer -> dort größerer Abbrand.');
+      hint(mdb.body, 'Die Wahl der Abbrand-Berechnungsmethode steht jetzt direkt im jeweiligen '
+        + 'Design (Kerndesign, Negativschalendesign, DXF-Formen).');
 
-    subhead(mdb.body, 'Stützpunkt langsam (kleinerer Vorschub)');
-    numRow(mdb.body, 'Vorschub (mm/min)', () => App.feedPair(state.material.id).slow,
-      v => { App.setFeed('slow', v); renderMaterial(); render(); }, { min: 1 });
-    numRow(mdb.body, 'Abbrand (mm)', () => App.kerfPair(state.material.id).slow.toFixed(2),
-      v => { App.setKerf('slow', v); renderMaterial(); render(); }, { step: 0.05, min: 0 });
-    subhead(mdb.body, 'Stützpunkt schnell (größerer Vorschub)');
-    numRow(mdb.body, 'Vorschub (mm/min)', () => App.feedPair(state.material.id).fast,
-      v => { App.setFeed('fast', v); renderMaterial(); render(); }, { min: 1 });
-    numRow(mdb.body, 'Abbrand (mm)', () => App.kerfPair(state.material.id).fast.toFixed(2),
-      v => { App.setKerf('fast', v); renderMaterial(); render(); }, { step: 0.05, min: 0 });
+      subhead(mdb.body, 'Stützpunkt langsam (kleinerer Vorschub)');
+      numRow(mdb.body, 'Vorschub (mm/min)', () => App.feedPair(state.material.id).slow,
+        v => { App.setFeed('slow', v); renderMaterial(); render(); }, { min: 1 });
+      numRow(mdb.body, 'Abbrand (mm)', () => App.kerfPair(state.material.id).slow.toFixed(2),
+        v => { App.setKerf('slow', v); renderMaterial(); render(); }, { step: 0.05, min: 0 });
+      subhead(mdb.body, 'Stützpunkt schnell (größerer Vorschub)');
+      numRow(mdb.body, 'Vorschub (mm/min)', () => App.feedPair(state.material.id).fast,
+        v => { App.setFeed('fast', v); renderMaterial(); render(); }, { min: 1 });
+      numRow(mdb.body, 'Abbrand (mm)', () => App.kerfPair(state.material.id).fast.toFixed(2),
+        v => { App.setKerf('fast', v); renderMaterial(); render(); }, { step: 0.05, min: 0 });
 
-    // Interpolation braucht ZWEI verschiedene Vorschübe. Sind sie gleich, kann der
-    // Abbrand nicht vorschubabhängig berechnet werden -> es wird gemittelt. Das ist
-    // die häufigste Verwirrung („Abbrand wird nicht übernommen"), daher klar warnen.
-    // Statisches Element; Inhalt/Sichtbarkeit aktualisiert renderMaterial() live
-    // (kein buildSidebar in den Eingabe-Handlern -> Tippen bricht nicht ab).
-    const feedWarn = document.createElement('div');
-    feedWarn.id = 'matFeedWarn'; feedWarn.className = 'hint';
-    feedWarn.style.cssText = 'color:var(--bad);font-weight:600;margin:4px 0;display:none';
-    mdb.body.appendChild(feedWarn);
-    App.updateFeedWarn(feedWarn);
+      // Interpolation braucht ZWEI verschiedene Vorschübe. Sind sie gleich, kann der
+      // Abbrand nicht vorschubabhängig berechnet werden -> es wird gemittelt. Das ist
+      // die häufigste Verwirrung („Abbrand wird nicht übernommen"), daher klar warnen.
+      // Statisches Element; Inhalt/Sichtbarkeit aktualisiert renderMaterial() live
+      // (kein buildSidebar in den Eingabe-Handlern -> Tippen bricht nicht ab).
+      const feedWarn = document.createElement('div');
+      feedWarn.id = 'matFeedWarn'; feedWarn.className = 'hint';
+      feedWarn.style.cssText = 'color:var(--bad);font-weight:600;margin:4px 0;display:none';
+      mdb.body.appendChild(feedWarn);
+      App.updateFeedWarn(feedWarn);
 
-    subhead(mdb.body, 'Drahtversorgung');
-    selectRow(mdb.body, 'Drahtstrom aus', [['int', 'Interne Heißdrahtsteuerung'], ['ext', 'Externes Netzteil']],
-      () => App.matField(state.material.id, 'power', 'int'),
-      v => { App.setMatField('power', v); saveSettings(); buildSidebar(); renderMaterial(); render(); },
-      'Intern: die Steuerung regelt den Heizstrom über den Heizstromausgang (M3 S…). Extern: der Draht hängt an einem '
-      + 'eigenen Netzteil; Spannung und Strom werden dort von Hand eingestellt, der Heizstromausgang schaltet nur noch ein Relais.');
-    if (App.matExtPower(state.material.id)) {
-      numRow(mdb.body, 'Spannung am Netzteil (V)', () => App.matField(state.material.id, 'extV', 0),
-        v => { App.setMatField('extV', v); saveSettings(); renderMaterial(); render(); },
-        { min: 0, step: 0.1, norender: true, hint: 'Diese Spannung am externen Netzteil für diesen Werkstoff einstellen. Steht als Kommentar im Kopf jedes G-Codes.' });
-      numRow(mdb.body, 'Strom am Netzteil (A)', () => App.matField(state.material.id, 'extA', 0),
-        v => { App.setMatField('extA', v); saveSettings(); renderMaterial(); render(); },
-        { min: 0, step: 0.1, norender: true, hint: 'Diesen Strom (Strombegrenzung) am externen Netzteil für diesen Werkstoff einstellen.' });
-      subhead(mdb.body, 'Heizstromausgang → Relais');
-      selectRow(mdb.body, 'Spannung Relais', [['100', '100 % — volle Ausgangsspannung'], ['75', '75 %'], ['50', '50 % (z. B. 12-V-Relais an 24-V-Ausgang)'], ['42', '42 % (z. B. 5-V-Relais an 12-V-Ausgang)'], ['21', '21 % (z. B. 5-V-Relais an 24-V-Ausgang)']],
-        () => String(App.relayLevel(state.material.id)),
-        v => { App.setMatField('relayLvl', +v); saveSettings(); renderMaterial(); render(); },
-        'Der Heizstromausgang (M3/M5) schaltet jetzt das Relais des externen Netzteils statt den Draht zu heizen. '
-        + 'Pegel des Ausgangs beim Einschalten: 100 % = Dauer-EIN ohne PWM (empfohlen, v. a. für SSR). Kleinere Werte nur, wenn die '
-        + 'Relaisspule eine kleinere Spannung braucht als der Ausgang liefert — dann wird per PWM gemittelt '
-        + '(Freilaufdiode an der Spule!). Die Heizstrom-Werte der internen Steuerung bleiben gespeichert.');
-    } else {
-    subhead(mdb.body, 'Drahtheizung (%)');
-    numRow(mdb.body, 'Heizstrom 1 (schnell)', () => App.matHeat(state.material.id),
-      v => { App.setHeat(v); renderMaterial(); }, { min: 0, max: 100, hint: 'Heizstrom der Kalibrierpunkte 1 (schnell) und 2 (langsam). Ohne Punkt 3 konstant während des Schnitts.' });
-    boolRow(mdb.body, 'Heizstrom vorschubabhängig (Punkt 3 aktiv)', () => App.heatPair(state.material.id).varies,
-      v => { App.setHeatSlow(v ? App.matHeat(state.material.id) : null); buildSidebar(); renderMaterial(); },
-      'Ein: Kalibrierpunkt 3 (langsam, Heizstrom 2 so gewählt, dass der Abbrand gleich Punkt 1 ist). Die Heizung folgt dann '
-      + 'dem Vorschub (linear zwischen Punkt 3 und Punkt 1) und der Abbrand bleibt beim vorgegebenen Vorschub konstant '
-      + '= Abbrand schnell. Beim Verringern/Erhöhen des Vorschubs passt sich die Drahtheizung an. Aus: Heizung konstant = Heizstrom 1.');
-    if (App.heatPair(state.material.id).varies)
-      numRow(mdb.body, 'Heizstrom 2 (langsam)', () => App.heatPair(state.material.id).slow,
-        v => { App.setHeatSlow(v); renderMaterial(); }, { min: 0, max: 100 });
-    }
+      subhead(mdb.body, 'Drahtversorgung');
+      selectRow(mdb.body, 'Drahtstrom aus', [['int', 'Interne Heißdrahtsteuerung'], ['ext', 'Externes Netzteil']],
+        () => App.matField(state.material.id, 'power', 'int'),
+        v => { App.setMatField('power', v); saveSettings(); buildSidebar(); renderMaterial(); render(); },
+        'Intern: die Steuerung regelt den Heizstrom über den Heizstromausgang (M3 S…). Extern: der Draht hängt an einem '
+        + 'eigenen Netzteil; Spannung und Strom werden dort von Hand eingestellt, der Heizstromausgang schaltet nur noch ein Relais.');
+      if (App.matExtPower(state.material.id)) {
+        numRow(mdb.body, 'Spannung am Netzteil (V)', () => App.matField(state.material.id, 'extV', 0),
+          v => { App.setMatField('extV', v); saveSettings(); renderMaterial(); render(); },
+          { min: 0, step: 0.1, norender: true, hint: 'Diese Spannung am externen Netzteil für diesen Werkstoff einstellen. Steht als Kommentar im Kopf jedes G-Codes.' });
+        numRow(mdb.body, 'Strom am Netzteil (A)', () => App.matField(state.material.id, 'extA', 0),
+          v => { App.setMatField('extA', v); saveSettings(); renderMaterial(); render(); },
+          { min: 0, step: 0.1, norender: true, hint: 'Diesen Strom (Strombegrenzung) am externen Netzteil für diesen Werkstoff einstellen.' });
+        subhead(mdb.body, 'Heizstromausgang → Relais');
+        selectRow(mdb.body, 'Spannung Relais', [['100', '100 % — volle Ausgangsspannung'], ['75', '75 %'], ['50', '50 % (z. B. 12-V-Relais an 24-V-Ausgang)'], ['42', '42 % (z. B. 5-V-Relais an 12-V-Ausgang)'], ['21', '21 % (z. B. 5-V-Relais an 24-V-Ausgang)']],
+          () => String(App.relayLevel(state.material.id)),
+          v => { App.setMatField('relayLvl', +v); saveSettings(); renderMaterial(); render(); },
+          'Der Heizstromausgang (M3/M5) schaltet jetzt das Relais des externen Netzteils statt den Draht zu heizen. '
+          + 'Pegel des Ausgangs beim Einschalten: 100 % = Dauer-EIN ohne PWM (empfohlen, v. a. für SSR). Kleinere Werte nur, wenn die '
+          + 'Relaisspule eine kleinere Spannung braucht als der Ausgang liefert — dann wird per PWM gemittelt '
+          + '(Freilaufdiode an der Spule!). Die Heizstrom-Werte der internen Steuerung bleiben gespeichert.');
+      } else {
+        subhead(mdb.body, 'Drahtheizung (A)');
+        numRow(mdb.body, 'Heizstrom 1 (schnell, A)', () => App.matHeat(state.material.id),
+          v => { App.setHeat(v); renderMaterial(); },
+          { min: 0, max: 10000, step: 10, norender: true,
+            fmt: v => (v / 1000).toFixed(2),
+            dispMin: 0, dispMax: 1000, dispStep: 0.01, rawPerDisp: 1000,
+            hint: 'Heizstrom der Kalibrierpunkte 1 (schnell) und 2 (langsam) in A. Ohne Punkt 3 konstant während des Schnitts.' });
+        boolRow(mdb.body, 'Heizstrom vorschubabhängig (Punkt 3 aktiv)', () => App.heatPair(state.material.id).varies,
+          v => { App.setHeatSlow(v ? App.matHeat(state.material.id) : null); buildSidebar(); renderMaterial(); },
+          'Ein: Kalibrierpunkt 3 (langsam, Heizstrom 2 so gewählt, dass der Abbrand gleich Punkt 1 ist). Die Heizung folgt dann '
+          + 'dem Vorschub (linear zwischen Punkt 3 und Punkt 1) und der Abbrand bleibt beim vorgegebenen Vorschub konstant '
+          + '= Abbrand schnell. Beim Verringern/Erhöhen des Vorschubs passt sich die Drahtheizung an. Aus: Heizung konstant = Heizstrom 1.');
+        if (App.heatPair(state.material.id).varies)
+          numRow(mdb.body, 'Heizstrom 2 (langsam, A)', () => App.heatPair(state.material.id).slow,
+            v => { App.setHeatSlow(v); renderMaterial(); },
+            { min: 0, max: 10000, step: 10, norender: true, fmt: v => (v / 1000).toFixed(2),
+              dispMin: 0, dispMax: 1000, dispStep: 0.01, rawPerDisp: 1000 });
+      }
     }
     subhead(mdb.body, 'Schmelzen / Aufheizen');
     numRow(mdb.body, 'Verweilzeit am Nullpunkt (s)', () => state.material.meltDwell,
@@ -3079,11 +3089,11 @@
     const mid = App.matIdFor('model');
     const kp = App.kerfPair(mid), fp = App.feedPair(mid);
     const cal = { kerfSlow: kp.slow, kerfFast: kp.fast, feedSlow: fp.slow, feedFast: fp.fast, feed: c.feed, heatVaries: App.heatPair(mid).varies };
-    // Drahtheizung wie in den anderen Quellen: Werkstoff-Heizstrom beim Vorschub,
-    // als S-Wert auf $30 skaliert (fehlte bisher -> kein M3 im 3D-Modell-G-Code).
+    // Drahtheizung wie in den anderen Quellen: Werkstoff-Heizstrom (mA) beim Vorschub,
+    // als S-Wert (intern mA, extern Relais-S; keine Prozent-Skalierung).
     const heat = App.heatForSpeed(mid, c.feed);
     return { axX: state.cfg.axX, axY: state.cfg.axY, axU: state.cfg.axU, axV: state.cfg.axV,
-      feed: c.feed, safe: c.safe, heat: heat != null ? heat : 0, heatS: App.wireSFor(heat), matNote: App.matNote && App.matNote(mid), prec: state.cfg.precision || 3, maxFeed: state.cfg.maxFeed || 0,
+      feed: c.feed, safe: c.safe, heat: heat != null ? heat : 0, heatS: App.wireSForHeat(mid, heat), matNote: App.matNote && App.matNote(mid), prec: state.cfg.precision || 3, maxFeed: state.cfg.maxFeed || 0,
       N: c.N, swap: c.swap, flip: c.flip, start: c.start, startPt: c.startPt, startAng: c.startAng, reverse: c.reverse, startBySeg: c.segStart,
       syncBySeg: c.segSync, edits: c.edits, leadIn: c.leadIn,
       // eigene Abbrand-Berechnung des 3D-Modells; „Abbrand kompensieren" aus = Sollkontur

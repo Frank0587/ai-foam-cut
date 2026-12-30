@@ -123,7 +123,7 @@ Defines the raw material and its cutting parameters. Values are set in the sideb
 - **Density (kg/m³)** – material density (documentation/library).
 - **Feed (mm/min)** – default cutting speed for this material.
 - **Burn (mm)** – calibrated kerf (cut gap) for this material.
-- **Wire heating** – default heating power (%) for this material.
+- **Wire heating** – default heating current for this material (stored in mA, displayed in A; the `M3 S…` value is the current in mA, 1 A = 1000).
 - **Dwell at origin (s)** – wait time at the start point (e.g. let the wire reach
   temperature).
 
@@ -452,8 +452,8 @@ Machine parameters (sidebar) and control/connection (view on the right).
 - **Axis buttons** – move each axis manually (manual homing).
 
 **Card "Wire heating · M3 S / M5":**
-- **Slider (0–100 %)** – heating power. **Set** – apply (`M3 S`). **OFF** –
-  heating off (`M5`). Duty = S / $30.
+- **Slider (0–10000 mA, shown in A with 2 decimals)** – heating current. **Set** – apply (`M3 S` with S = mA). **OFF** –
+  heating off (`M5`). S is mA; full power when Smax = $30.
 
 ---
 

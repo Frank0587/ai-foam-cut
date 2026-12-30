@@ -368,9 +368,9 @@
     // safeH = Sicherheitshöhe über dem Block. speed = aktives Schneidtempo
     // (langsam/schnell) -> bestimmt, welcher Schnittspalt (kerf) gilt. kerf =
     // manuelle Überschreibungen je Werkstoff-ID: { id: { slow, fast } }.
-    // heat = Drahtheizung je Werkstoff-ID (%) am SCHNELLEN Kalibrierpunkt: { id: prozent }.
+    // heat = Drahtheizung je Werkstoff-ID (mA) am SCHNELLEN Kalibrierpunkt: { id: mA }.
     // heatSlow = optionaler zweiter Heizungs-Kalibrierpunkt am LANGSAMEN Vorschub
-    // ({ id: prozent }); fehlt er, ist die Heizung konstant (= heat).
+    // ({ id: mA }); fehlt er, ist die Heizung konstant (= heat).
     // Der Abbrand an Punkt 3 ist per Definition der von Punkt 1 (Heizstrom 2 wird
     // darauf kalibriert) — kein eigener Wert.
     // kerf/feed = Kalibrier-Overrides je Werkstoff (langsam/schnell) für die

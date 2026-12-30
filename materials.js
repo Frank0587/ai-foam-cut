@@ -28,7 +28,7 @@
  *             sein (siehe Trapez-Regel: außen nicht kürzer als die halbe Innen-
  *             sehne, sonst läuft die kürzere Seite unter das halbe Tempo).
  *   feedFast  Vorschub am schnellen Betriebspunkt (mm/min).
- *   heat      Drahtheizung (%) — konstant, unabhängig von langsam/schnell.
+ *   heat      Drahtheizung (mA) — konstant, unabhängig von langsam/schnell.
  *   note      Hinweis (z. B. Sicherheit), optional
  *
  * Die Werte sind Richtwerte; im Reiter „Werkstoff" lässt sich der Schnittspalt

@@ -380,12 +380,13 @@
     ['dxfMatId', 'modelMatId', 'scMatId', 'waMatId'].forEach(k => { if (state.cfg[k] === id) state.cfg[k] = null; });
     saveSettings();
   }
-  // Drahtheizung ist ein EINZELWERT je Werkstoff (konstant, tempo-unabhängig).
+  // Drahtheizung ist ein EINZELWERT je Werkstoff in mA (konstant,
+  // tempo-unabhängig); der zweite Punkt kann am langsamen Vorschub abweichen.
   function matHeat(id) {
     const o = state.material.heat && state.material.heat[id];
     if (o != null) return o;
     const m = window.Materials ? Materials.get(id) : null;
-    return m && m.heat != null ? m.heat : 40;
+    return m && m.heat != null ? m.heat : 400;   // Standard 400 mA (bisher 40 % bei $30 = 1000)
   }
   function setHeat(val) {
     const id = state.material.id;
@@ -406,7 +407,7 @@
     if (val == null) delete state.material.heatSlow[id]; else state.material.heatSlow[id] = val;
   }
   // Drahtversorgung je Werkstoff (props.power): 'int' = interne Heißdrahtsteuerung
-  // (Heizstrom % über M3 S…, wie bisher), 'ext' = externes Netzteil. Bei 'ext'
+  // (Heizstrom in mA über M3 S…, wie bisher), 'ext' = externes Netzteil. Bei 'ext'
   // schaltet der Heizstromausgang nur noch ein Relais: fester Pegel (props.relayLvl,
   // Standard 100 % = volle Ausgangsspannung), keine Vorschub-Abhängigkeit. Spannung/
   // Strom am Netzteil (props.extV/extA) sind reine Einstellvorgaben für den Bediener.
@@ -432,11 +433,32 @@
     const h = hp.slow + (hp.fast - hp.slow) * (v - fp.slow) / dv;
     return Math.round(h * 10) / 10;
   }
-  // Heizung-Prozent -> S-Wert (M3 S…), skaliert auf $30 des Firmware-Profils.
+  // Heizung (mA) -> S-Wert (M3 S…): S entspricht direkt dem Strom in mA
+  // (1 A = 1000). Es wird nicht auf Prozent bzw. $30 skaliert.
   function wireSFor(h) {
     if (h == null) return null;
+    return Math.round(h);
+  }
+  // Nur für das externe Netzteil: der Relais-Pegel ist ein Prozentwert und wird
+  // auf den S-Bereich des Firmware-Profils abgebildet (kein Heizstrom).
+  function relaySFor(pct) {
+    if (pct == null) return null;
     const sMax = (window.GrblPanel && GrblPanel.sMax && GrblPanel.sMax()) || 1000;
-    return Math.round(h / 100 * sMax);
+    return Math.round(pct / 100 * sMax);
+  }
+  function wireSForHeat(id, h) {
+    if (h == null) return null;
+    return matExtPower(id) ? relaySFor(h) : wireSFor(h);
+  }
+  function fmtHeatA(h) {
+    if (h == null) return '—';
+    return (h / 1000).toFixed(2) + ' A';
+  }
+  function heatText(id, h) {
+    if (h == null) return '';
+    if (matExtPower(id))
+      return T('Externes Netzteil ') + extPowerText(id) + T(' · Relais ') + h + ' %';
+    return fmtHeatA(h);
   }
   const setKerf = (f, v) => setPair('kerf', f, v);
   const setFeed = (f, v) => setPair('feed', f, v);
@@ -549,12 +571,10 @@
     const nm = id ? T(String(matField(id, 'name', id)).trim()) : T('(kein Werkstoff gewählt)');
     return '; ' + T('Werkstoff: ') + nm + T(' — Vorschub und Drahtheizung beziehen sich auf diesen Werkstoff');
   }
-  // Heizung-Prozent -> S-Wert für M3, skaliert auf $30 (sMax) des aktiven
-  // Firmware-Profils — GENAUSO wie die Handsteuerung (grbl.wire). Ohne diese
-  // Skalierung sendet der G-Code den rohen Prozentwert (z. B. S40 = 4 % Duty
-  // bei $30=1000) und der Draht wird kaum warm, während die Handsteuerung S400
-  // schickt und funktioniert.
-  function currentWireS() { return wireSFor(currentHeat()); }
+  // Heizung (mA) -> S-Wert für M3: S ist direkt der Strom in mA (wie
+  // grbl.wire). Bei externem Netzteil wird der Relais-Pegel auf den S-Bereich
+  // abgebildet; intern bleibt S = mA.
+  function currentWireS() { return wireSForHeat(matIdFor(), currentHeat()); }
 
   /* Schnittspalt (kerf) je Rippe eines (trapezförmigen) Segments. Beide Türme
    * fahren den Schnitt in derselben Zeit -> die LÄNGERE Sehne läuft mit dem
@@ -931,7 +951,7 @@
   Object.assign(App, { migrateSweepRotMode });
   Object.assign(App, { currentFeed, currentHeat, matNote, currentKerf, currentWireS, cutKerf, delMaterial, effSweep, extEffTip, migrateExtOverBlock });
   Object.assign(App, { ribFitCfg, feedPair, inheritRootExtensions, kerfForSpeed, kerfPair, lerpProfile, matField, matHeat, matOptions });
-  Object.assign(App, { heatForSpeed, heatPair, matHeatSlow, setHeatSlow, wireSFor, matExtPower, relayLevel, extPowerText });
+  Object.assign(App, { heatForSpeed, heatPair, matHeatSlow, setHeatSlow, wireSFor, relaySFor, wireSForHeat, fmtHeatA, heatText, matExtPower, relayLevel, extPowerText });
   Object.assign(App, { matPair, moveSeg, polyPerim, profIsAll, profSet, profShowIndices, profToggle, projectCut, rootAtRight });
   Object.assign(App, { strakInfo, updateStraks, foilLabel, showFoilNames });
   Object.assign(App, { recompute, removeSeg, setFeed, setHeat, setKerf, setMatField, setPair, sheetActive });

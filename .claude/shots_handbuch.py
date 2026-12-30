@@ -74,7 +74,7 @@ with sync_playwright() as pw:
     pg.evaluate(f"App.addFoilDats({FOILS!r})"); pg.wait_for_timeout(400)
     pg.evaluate("x => App.processXflr(x)", WING_XML); pg.wait_for_timeout(1800)
 
-    pg.evaluate("App.addMaterial('XPS 30 blau'); App.addMaterial('EPS 20 weiß'); App.setFeed('fast',300); App.setFeed('slow',150); App.setKerf('fast',0.8); App.setKerf('slow',1.2); App.setHeat(45); App.setHeatSlow(35)")
+    pg.evaluate("App.addMaterial('XPS 30 blau'); App.addMaterial('EPS 20 weiß'); App.setFeed('fast',300); App.setFeed('slow',150); App.setKerf('fast',0.8); App.setKerf('slow',1.2); App.setHeat(450); App.setHeatSlow(350)")
     view('matdb', 500); view('material'); shot('hb_uebersicht')
     shot('hb_kopfzeile', clip={'x': 0, 'y': 0, 'width': 1440, 'height': 80})
     pg.click('#btnLoad'); pg.wait_for_timeout(500); shot('hb_menue_laden'); esc()

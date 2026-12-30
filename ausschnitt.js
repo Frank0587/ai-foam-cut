@@ -728,7 +728,7 @@
       meta: {
         kind: r.kind || 'wing', kh: r.kh || null, rect: r.rect || null, fwd: r.fwd,
         name: r.name, chord: r.chord, angle: r.angle, keep: r.keep, clear: r.clear, kerf: r.k, feed: f, outFeed: outF,
-        heat, wireS: heat != null && App.wireSFor ? App.wireSFor(heat) : null,
+        heat, wireS: heat != null && App.wireSForHeat ? App.wireSForHeat(matId(), heat) : null,
         block: { w: r.block.w, h: r.block.h, d: r.block.d, x: r.block.x0, y: r.block.y0 },
         approach: r.ap, dirCW: r.dirCW, startPicked: r.startPicked, cutLen: multi ? cutLen : r.cutLen, minutes: tmin,
         parts: multi ? parts.map(o => ({ name: o.name, kind: o.r.kind || 'wing', label: o.r.kind === 'canopy' ? T('Kabinenhaubenausschnitt') : o.r.name, cutLen: o.r.cutLen })) : null

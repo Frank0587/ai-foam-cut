@@ -1565,12 +1565,12 @@
           <div class="mcard">
             <span class="lbl">Drahtheizung · M3 S / M5</span>
             <div class="mrow">
-              <input id="mWire" type="range" min="0" max="100" value="0">
-              <span class="wire-val" id="mWireVal">0 %</span>
+              <input id="mWire" type="range" min="0" max="10000" step="10" value="0">
+              <span class="wire-val" id="mWireVal">0.00 A</span>
               <button id="mWireSet">Setzen</button>
               <button id="mWireOff">AUS</button>
             </div>
-            <div class="hint">Stellsignal am Spindel-PWM-Ausgang. Duty = S / $30.</div>
+            <div class="hint">Stellsignal am Spindel-PWM-Ausgang. S = mA (1 A = 1000); volle Leistung bei $30 = Smax.</div>
           </div>
 
           <div class="mcard">
@@ -1688,12 +1688,12 @@
                 <span class="ovlbl" title="Schnittgeschwindigkeit der gerade gesendeten Zeile. Verstellen multipliziert die F-Werte aller folgenden Zeilen mit demselben Faktor; Koordinaten bleiben unverändert.">Vorschub</span>
                 <input id="mFeedOv" type="range" min="1" max="1000" value="0" disabled title="Doppelklick = G-Code-Wert · Mausrad = ±5 mm/min">
                 <span class="ovnum"><input id="mFeedOvNum" type="number" min="1" step="1" disabled> mm/min</span>
-                <span class="ovlbl" title="S-Wert der Drahtheizung (M3 S…). Wirkt sofort über den Spindel-Override der Steuerung (10–200 % des G-Code-Werts, 1-%-Schritte).">Heizung</span>
-                <input id="mHeatOv" type="range" min="1" max="1000" value="0" disabled title="Doppelklick = G-Code-Wert · Mausrad = ±1 %">
-                <span class="ovnum">S <input id="mHeatOvNum" type="number" min="1" step="1" disabled></span>
+                <span class="ovlbl" title="Stromwert der Drahtheizung in A (M3 S…) bzw. bei externem Netzteil Relais-Pegel in %. Wirkt sofort über den Spindel-Override der Steuerung (10–200 % des G-Code-Werts, 1-%-Schritte).">Heizung (A / Relais %)</span>
+                <input id="mHeatOv" type="range" min="0" max="10000" step="0.01" value="0" disabled title="Doppelklick = G-Code-Wert · Mausrad = ±1 %">
+                <span class="ovnum"><span id="mHeatOvUnit">A</span> <input id="mHeatOvNum" type="number" min="0" step="0.01" disabled></span>
                 <button id="mOv100" title="Vorschub und Heizung wieder auf die Werte aus dem G-Code setzen">G-Code-Werte</button>
               </div>
-              <div class="hint">Regler nur bei „Echtzeit senden". Echte Werte der gerade gesendeten Zeile, verstellbar während des Schnitts; Koordinaten (und Abbrand) bleiben unverändert. Vorschub: die F-Werte der folgenden Zeilen werden umgeschrieben — wirkt nach den Zeilen, die die Steuerung schon geplant hat. Heizung: wirkt sofort. Begrenzt durch $110… bzw. $30.</div>
+              <div class="hint">Regler nur bei „Echtzeit senden". Echte Werte der gerade gesendeten Zeile, verstellbar während des Schnitts; Koordinaten (und Abbrand) bleiben unverändert. Vorschub: die F-Werte der folgenden Zeilen werden umgeschrieben — wirkt nach den Zeilen, die die Steuerung schon geplant hat. Heizung: wirkt sofort, in A (S = mA); bei externem Netzteil über den Relais-Pegel (%). Begrenzt durch $110… bzw. $30.</div>
             </div>
 
             <div class="mcard">

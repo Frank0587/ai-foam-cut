@@ -136,7 +136,7 @@ Solange ein Werkstoff nicht kalibriert ist, rechnet das Programm mit Abbrand 0 u
 
 Weitere Felder in der Seitenleiste:
 
-- **Heizstrom 1 / Heizstrom 2** – die Heizleistung der Kalibrierpunkte (wird als `M3 S…` ausgegeben). Mit **Heizstrom vorschubabhängig (Punkt 3 aktiv)** folgt die Heizung dem Vorschub, sonst ist sie konstant gleich Heizstrom 1.
+- **Heizstrom 1 / Heizstrom 2** – die Heizleistung der Kalibrierpunkte in Ampere (gespeichert als mA; der `M3 S…`-Wert entspricht direkt dem Strom in mA, 1 A = 1000). Mit **Heizstrom vorschubabhängig (Punkt 3 aktiv)** folgt die Heizung dem Vorschub, sonst ist sie konstant gleich Heizstrom 1.
 - **Verweilzeit am Nullpunkt** – bei senkrechten Schnitten bis ganz unten (Blockschnitte, Guillotine) wartet der Draht kurz, damit er sicher durchschmilzt.
 - **Aufheizzeit / Aufheizhöhe** – zu Programmbeginn und nach jeder Pause heizt der Draht kurz vor dem Eintauchen auf.
 - **Exportieren / Importieren** – alle Werkstoffe als eigene Datei sichern oder weitergeben.
@@ -733,7 +733,7 @@ Einmal eingerichtet, braucht man diesen Reiter selten:
 - **Verbindung** – Steuerung (*grblHAL* oder *Mega 5X*), Baudrate, **Port wählen & verbinden**. Die Verbindung läuft über Web Serial, im Programmfenster ohne weitere Treiber.
 - **Referenzfahrt**, **Nullpunkt setzen**, **Alarm quittieren**.
 - **Handfahrt** – Schrittweite und Vorschub, jede Achse einzeln oder beide Türme gemeinsam horizontal/vertikal.
-- **Drahtheizung** – Schieberegler, *Setzen* und *AUS*.
+- **Drahtheizung** – Schieberegler in Ampere (S = mA), *Setzen* und *AUS*.
 - **GRBL-Einstellungen ($$)** – alle Einstellungen der Steuerung (Schritte/mm, Beschleunigung, Homing, Endschalter, Achsrichtungen …) direkt aus dem Programm lesen und ändern.
 - **Konsole** – beliebige Befehle an die Steuerung schicken.
 

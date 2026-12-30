@@ -38,8 +38,8 @@
     if (c.header) String(c.header).split('\n').forEach(l => em(l));
     if (App.matNote) em(App.matNote(App.matIdFor('schrift')));
     if (m.heat != null) {
-      em('; ' + T('Drahtheizung: ') + m.heat + ' %');
-      em('M3 S' + (m.wireS != null ? m.wireS : Math.round(m.heat)) + ' ; ' + T('Drahtheizung EIN'));
+      em('; ' + T('Drahtheizung: ') + App.heatText(App.matIdFor('schrift'), m.heat));
+      em('M3 S' + (m.wireS != null ? m.wireS : App.wireSForHeat(App.matIdFor('schrift'), m.heat)) + ' ; ' + T('Drahtheizung EIN'));
     }
     let lastK = '';
     mm.moves.forEach((mv, i) => {

@@ -285,7 +285,7 @@
         + App.kerfForSpeed(App.matIdFor('blockV'), state.block.feed).toFixed(2)
         + (App.matExtPower(App.matIdFor('blockV'))
           ? T(' mm Abbrand · Externes Netzteil ') + App.extPowerText(App.matIdFor('blockV')) + T('. Als G-Code-Quelle „Block" wählbar.')
-          : T(' mm Abbrand · Heizung ') + App.heatForSpeed(App.matIdFor('blockV'), state.block.feed) + T(' % (aus Werkstoff). Als G-Code-Quelle „Block" wählbar.')));
+          : T(' mm Abbrand · Heizung ') + App.fmtHeatA(App.heatForSpeed(App.matIdFor('blockV'), state.block.feed)) + T(' A (aus Werkstoff). Als G-Code-Quelle „Block" wählbar.')));
       side.appendChild(zuV.g);
 
       // 3) Block horizontal ---------------------------------------------
@@ -378,7 +378,7 @@
         () => cb.speed, v => { cb.speed = v; refreshCutSource('calib'); });
       subhead(ca.body, 'Punkt 1: schnell, Heizstrom 1');
       numRow(ca.body, 'Vorschub schnell (mm/min)', () => App.feedPair(mid).fast, v => { App.setFeed('fast', v); App.syncAutoFeed(); renderMaterial(); refreshCutSource('calib'); }, { min: 1, norender: true });
-      numRow(ca.body, 'Heizstrom 1 (%)', () => App.matHeat(mid), v => { App.setHeat(v); renderMaterial(); refreshCutSource('calib'); }, { min: 0, max: 100, norender: true });
+      numRow(ca.body, 'Heizstrom 1 (A)', () => App.matHeat(mid), v => { App.setHeat(v); renderMaterial(); refreshCutSource('calib'); }, { min: 0, max: 10000, step: 10, norender: true, fmt: v => (v / 1000).toFixed(2), dispMin: 0, dispMax: 1000, dispStep: 0.01, rawPerDisp: 1000 });
       numRow(ca.body, 'Abbrand schnell (mm)', () => App.kerfPair(mid).fast.toFixed(2), v => { App.setKerf('fast', v); renderMaterial(); refreshCutSource('calib'); }, { step: 0.05, min: 0, norender: true });
       subhead(ca.body, 'Punkt 2: langsam, Heizstrom 1');
       numRow(ca.body, 'Vorschub langsam (mm/min)', () => App.feedPair(mid).slow, v => { App.setFeed('slow', v); renderMaterial(); refreshCutSource('calib'); }, { min: 1, norender: true });
@@ -391,7 +391,7 @@
         + 'und der Abbrand bleibt beim vorgegebenen Vorschub konstant = Abbrand schnell; nur innerhalb eines Schnitts '
         + '(kürzere Rippe läuft langsamer) wirkt die Steigung aus Punkt 1+2. Aus: Heizung konstant = Heizstrom 1, Abbrand aus 1+2.');
       if (App.heatPair(mid).varies) {
-        numRow(ca.body, 'Heizstrom 2 (%)', () => App.heatPair(mid).slow, v => { App.setHeatSlow(v); renderMaterial(); refreshCutSource('calib'); }, { min: 0, max: 100, norender: true });
+        numRow(ca.body, 'Heizstrom 2 (A)', () => App.heatPair(mid).slow, v => { App.setHeatSlow(v); renderMaterial(); refreshCutSource('calib'); }, { min: 0, max: 10000, step: 10, norender: true, fmt: v => (v / 1000).toFixed(2), dispMin: 0, dispMax: 1000, dispStep: 0.01, rawPerDisp: 1000 });
         // Dieser Hinweis ist STANDARDMÄSSIG sichtbar (auch bei eingeklappten Beschreibungen).
         hint(ca.body, 'Heizstrom 2 so einstellen, dass der Abbrand bei langsamer Geschwindigkeit GLEICH dem Abbrand von Punkt 1 (schnelle Geschwindigkeit, hoher Heizstrom) ist. Testschnitt 3 so lange wiederholen, bis dieses Maß erreicht ist.').classList.add('hint-open');
         numRow(ca.body, 'Abbrand (= Punkt 1, mm)', () => App.kerfPair(mid).fast.toFixed(2), () => {}, { readonly: true,

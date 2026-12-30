@@ -345,18 +345,18 @@
     // Dauer-Handfahrt endet mit jogCancel: 0x85 bricht nur den Jog-Puffer sanft
     // ab (verwirft die noch nachgeschobenen kleinen Jogs), ohne Soft-Reset.
     jogCancel() { return this.rt(0x85); }
-    wire(pct) {
-      const sMax = (FIRMWARES[firmware] || {}).sMax || WIRE_S_MAX;
+    wire(mA) {
       // Schaltausgang (Relais/SSR) parallel zur Heizung — dieselbe Einstellung
       // wie im erzeugten G-Code (state.cfg.relayOut, siehe applyRelay in
       // gcodegen.js). Reihenfolge wie dort: EIN vor M3, AUS nach M5.
+      // mA ist direkt der S-Wert (keine Prozent- oder $30-Skalierung).
       const c = (window.App && App.state && App.state.cfg) || {};
       const rel = c.relayOut && window.App && App.relayCmds ? App.relayCmds(c) : null;
-      if (pct <= 0) {
+      if (mA <= 0) {
         const p = this.send('M5');
         return rel && rel.off ? p.then(() => this.send(rel.off)) : p;
       }
-      const cmd = () => this.send('M3 S' + Math.round(pct / 100 * sMax));
+      const cmd = () => this.send('M3 S' + Math.round(mA));
       return rel && rel.on ? this.send(rel.on).then(cmd) : cmd();
     }
 
@@ -807,8 +807,8 @@
         desc: 'Positionen im Statusreport in Zoll ausgeben (statt mm). Für den Heißdraht-Workflow ausgeschaltet lassen.' }
     ],
     wire: [
-      { n: '30', type: 'num',  label: 'Max. Drahtleistung (S max)',
-        desc: 'S-Wert bei 100 % Drahtheizung. Die Handsteuerung skaliert die Prozentangabe auf diesen Wert (M3 S…). Auf denselben Wert wie im Firmware-Profil setzen.' },
+      { n: '30', type: 'num',  label: 'Max. Drahtleistung (Smax)',
+        desc: 'Max. S-Wert (Smax) in mA; muss den höchsten Heizstrom abdecken. Der G-Code schickt S = mA direkt; $30 ist die Obergrenze der Steuerung. Auf denselben Wert wie im Firmware-Profil setzen.' },
       { n: '31', type: 'num',  label: 'Min. Drahtleistung (S min)',
         desc: 'Untere Grenze für den S-Wert (0 = keine).' },
       { n: '32', type: 'bool', label: 'Lasermodus aktiv',
@@ -1090,7 +1090,7 @@
   // v[i] = Schnittgeschwindigkeit (mm/min) der letzten Bewegung bis Zeile i
   // (G94: F, G93: F × Weg des schnelleren Portals — wie die Ist-Anzeige),
   // s[i] = aktiver S-Wert. Vor dem ersten Schnitt gilt der erste Wert.
-  let progBase = null, onProgChanged = null;
+  let progBase = null, progExt = false, onProgChanged = null;
   function analyzeProgram(lines) {
     const L = getAxisLetters();
     const pos = [0, 0, 0, 0];
@@ -1171,6 +1171,7 @@
 
   function setProgram(lines, info) {
     gcodeLines = lines;
+    progExt = lines.some(l => /Externes Netzteil einstellen auf|Set external power supply to/i.test(l));
     progBase = lines.length ? analyzeProgram(lines) : null;
     execIdx = -1; setTracking(false);
     if (onProgChanged) onProgChanged();
@@ -1474,7 +1475,9 @@
     //    mit grbl.kf multipliziert (Grbl._adjustFeed) — wirkt, sobald die bereits
     //    in der Steuerung gepufferten Zeilen abgefahren sind.
     //  · Heizung (S-Wert): über den Spindel-Override (10–200 % in 1-%-Schritten,
-    //    sofort). Ein neues S im laufenden G-Code würde GRBL anhalten lassen.
+    //    sofort). Intern ist S = mA, extern ist S der Relais-Pegel auf den
+    //    S-Bereich abgebildet. Ein neues S im laufenden G-Code würde GRBL
+    //    anhalten lassen.
     // Doppelklick = G-Code-Wert, Mausrad = feiner Schritt.
     const fR = $('#mFeedOv'), fN = $('#mFeedOvNum'), hR = $('#mHeatOv'), hN = $('#mHeatOvNum');
     // Regler nur mit „Echtzeit senden" bedienbar; ausgeschaltet -> G-Code-Werte.
@@ -1517,12 +1520,23 @@
       } else fN.value = '';
       hR.disabled = hN.disabled = !bs || !grbl.realtime;
       if (bs) {
-        hR.min = Math.max(1, Math.ceil(bs * 0.1)); hR.max = Math.round(bs * 2);
-        const val = Math.round(bs * grbl.ov.s / 100);
-        if (!hR.matches(':active')) hR.value = val;
-        if (document.activeElement !== hN) hN.value = val;
+        const relay = progExt;
+        if (relay) {
+          const pct = bs / ((fw().sMax || WIRE_S_MAX)) * 100;
+          const minPct = Math.max(0, pct * 0.1), maxPct = Math.max(minPct, pct * 2);
+          hR.min = minPct; hR.max = maxPct; hR.step = '0.01';
+          hN.min = minPct; hN.max = maxPct;
+          if (!hR.matches(':active')) hR.value = pct;
+          if (document.activeElement !== hN) hN.value = pct.toFixed(2);
+        } else {
+          hR.min = Math.max(0.01, bs / 1000 * 0.1); hR.max = Math.max(0.1, bs / 1000 * 2); hR.step = '0.01';
+          const val = bs * grbl.ov.s / 100;
+          if (!hR.matches(':active')) hR.value = val / 1000;
+          if (document.activeElement !== hN) hN.value = (val / 1000).toFixed(2);
+        }
+        const hu = $('#mHeatOvUnit'); if (hu) hu.textContent = relay ? '%' : 'A';
         mark(hN, grbl.ov.s !== 100);
-      } else hN.value = '';
+      } else { hR.value = 0; hN.value = ''; }
     }
     function setFeed(val) {
       const bv = progBase && baseAt(progBase.v);
@@ -1534,7 +1548,10 @@
     function setHeat(val) {
       const bs = progBase && baseAt(progBase.s);
       if (!bs || !isFinite(val)) return syncOvUi();
-      grbl.setOv('s', Math.max(10, Math.min(200, Math.round(val / bs * 100))));
+      const sMax = fw().sMax || WIRE_S_MAX;
+      const basePct = bs / sMax * 100;
+      const ov = progExt ? val / basePct * 100 : val * 1000 / bs * 100;
+      grbl.setOv('s', Math.max(10, Math.min(200, Math.round(ov))));
       syncOvUi();
     }
     if (fR && hR) {
@@ -1544,7 +1561,11 @@
       fR.addEventListener('wheel', e => { e.preventDefault(); setFeed(+fR.value + (e.deltaY < 0 ? 5 : -5)); }, { passive: false });
       hR.addEventListener('input', () => setHeat(+hR.value));
       hN.addEventListener('change', () => setHeat(+hN.value));
-      hR.addEventListener('dblclick', () => setHeat(baseAt(progBase.s)));
+      hR.addEventListener('dblclick', () => {
+        const b = progBase && baseAt(progBase.s);
+        if (!b) return;
+        setHeat(progExt ? b / ((fw().sMax || WIRE_S_MAX)) * 100 : b / 1000);
+      });
       // Mausrad: ein Override-Schritt (1 %) in S umgerechnet
       hR.addEventListener('wheel', e => {
         e.preventDefault();
@@ -1661,12 +1682,16 @@
     };
 
     // Drahtheizung
-    $('#mWire').oninput = e => $('#mWireVal').textContent = e.target.value + ' %';
+    // Drahtheizung (Handsteuerung: Slider fasst mA, Anzeige in A, Senden in mA)
+    $('#mWire').oninput = e => {
+      const v = parseFloat(e.target.value);
+      $('#mWireVal').textContent = (v / 1000).toFixed(2) + ' A';
+    };
     $('#mWireSet').onclick = () => {
       if (window.App && App.safetyOk && !App.safetyOk()) return;
-      grbl.wire(parseFloat($('#mWire').value));
+      grbl.wire(parseFloat($('#mWire').value));   // mA direkt als S
     };
-    $('#mWireOff').onclick = () => { $('#mWire').value = 0; $('#mWireVal').textContent = '0 %'; grbl.wire(0); };
+    $('#mWireOff').onclick = () => { $('#mWire').value = 0; $('#mWireVal').textContent = '0.00 A'; grbl.wire(0); };
 
     // Vorschau-Simulation: Programm-Ende setzt den Knopf zurück.
     if (window.Sim3D && Sim3D.setMonitorEnd) Sim3D.setMonitorEnd(() => { monAutoPaused = false; const b = $('#mResume'); if (b) b.style.display = 'none'; setMonPlaying(false); });
@@ -2149,9 +2174,9 @@
     buildAxes();
   }
 
-  // sMax = $30 (max. Spindeldrehzahl) des aktiven Profils. Wird für die
-  // G-Code-Erzeugung gebraucht, damit die Heizung-Prozent dort GENAUSO wie in
-  // der Handsteuerung (grbl.wire) auf den S-Wert skaliert werden.
+  // sMax = $30 (max. S-Wert) des aktiven Profils. Wird nur noch für die
+  // Umrechnung des externen Relais-Pegels (Prozent -> S) gebraucht; die
+  // Heizung selbst ist S = mA (wie die Handsteuerung grbl.wire).
   window.GrblPanel = { init, refreshAxes, setFirmware, getFirmware: () => firmware,
                        setProgram: (lines, info) => setProgram(lines, info),
                        refreshProgram,   // geladenes Quell-Programm nach Flächenwechsel neu erzeugen

@@ -95,14 +95,15 @@
     em('; ' + T('erzeugt: ') + new Date().toISOString());
     em('G21 ; mm');
     em('G90 ; absolut');
-    // Drahtheizung: bleibt während des gesamten Schnitts konstant. S = Prozent
-    // der Heizleistung (Duty = S / $30; bei $30 = 100 entspricht S direkt %).
+    // Drahtheizung: bleibt während des gesamten Schnitts konstant. Intern: S = mA
+    // direkt (wie die Handsteuerung); extern: S = Relais-Pegel auf den S-Bereich
+    // abgebildet. Keine Prozent- oder $30-Skalierung für den Heizstrom.
     if (opt.matNote) em(opt.matNote);
     if (opt.wireHeat != null) {
-      em('; ' + T('Drahtheizung: ') + opt.wireHeat + (opt.wireNote || T(' % (konstant während des Schnitts)')));
-      // S = auf $30 skalierter Wert (wie Handsteuerung). Fallback auf rohen
-      // Prozentwert nur, falls der Aufrufer wireS nicht mitgibt.
-      em('M3 S' + (opt.wireS != null ? opt.wireS : (+opt.wireHeat).toFixed(0)) + ' ; Drahtheizung EIN');
+      em('; ' + T('Drahtheizung: ') + App.heatText(App.matIdFor(), opt.wireHeat) + (opt.wireNote || ''));
+      // S = mA intern bzw. Relais-S extern; Fallback auf den Rohwert nur, falls der
+      // Aufrufer wireS nicht mitgibt.
+      em('M3 S' + (opt.wireS != null ? opt.wireS : App.wireSForHeat(App.matIdFor(), opt.wireHeat)) + ' ; Drahtheizung EIN');
     }
     if (opt.header) opt.header.split('\n').forEach(l => em(l));
 
@@ -404,7 +405,7 @@
     // EINE Pause → runter auf die Nase, die Unterseite schließt sich an. Bei Draht-
     // heizung wird die Pause mit M5/M3 umschlossen (kein Durchbrennen auf der Stelle).
     function injectNoseSpar() {
-      const heat = opt.wireHeat, s = opt.wireS != null ? opt.wireS : (heat != null ? (+heat).toFixed(0) : null);
+      const heat = opt.wireHeat, s = opt.wireS != null ? opt.wireS : (heat != null ? App.wireSForHeat(App.matIdFor(), heat) : null);
       const nc = opt.noseClear, sh = (q, d) => (nc ? { x: q.x + d.dx, y: q.y + d.dy } : q);
       const wL = sh(L[iLE], nc && nc.l), wR = sh(R[iLE], nc && nc.r);
       const atNose = (l, r, cm) => em(`G1 ${ax.x}${fx(l.x)} ${ax.y}${fy(l.y)} ${ax.u}${fx(r.x)} ${ax.v}${fy(r.y)} F${capF(feed).toFixed(0)} ; ${cm}`);
@@ -571,7 +572,7 @@
       // Sicherheitshöhe), bei weiteren Zügen erneut Pause.
       function injectSpar(more) {
         if (pos !== 'safe') upSafeAtZero();
-        const heat = opt.wireHeat, s = opt.wireS != null ? opt.wireS : (heat != null ? (+heat).toFixed(0) : null);
+        const heat = opt.wireHeat, s = opt.wireS != null ? opt.wireS : (heat != null ? App.wireSForHeat(App.matIdFor(), heat) : null);
         if (heat != null) em('M5 ; Draht AUS für die Pause');
         em('M0 ; ' + T('AUTO-PAUSE: Oberseite fertig. Im Reiter „Schneiden" auf „Fortsetzen" drücken (Holmschnitt)'));
         if (heat != null) em('M3 S' + s + ' ; Draht EIN (nach Fortsetzen)');

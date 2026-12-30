@@ -274,7 +274,7 @@
     L.forEach((m, i) => {
       if (!i) {
         em('G0 ' + ax.y + f3(m.y) + ' ' + ax.v + f3(m.y)); em('G0 ' + XY(m.x, m.y) + ' ' + B + f3(m.b));
-        if (App.currentHeat) { const s = App.currentWireS ? App.currentWireS() : App.currentHeat(); em('M3 S' + s + ' ; ' + T('Drahtheizung EIN')); em('G4 P2'); }
+        if (App.currentHeat && App.currentHeat() != null) { const s = App.currentWireS ? App.currentWireS() : App.currentHeat(); em('M3 S' + s + ' ; ' + T('Drahtheizung EIN') + ' (' + App.heatText(App.matIdFor(), App.currentHeat()) + ')'); em('G4 P2'); }
         return;
       }
       if (m.cut != null && m.cut % 1 === 0 && m.cut !== lastCut) { lastCut = m.cut; em('; --- ' + T('Schnitt') + ' ' + (m.cut + 1) + ' / ' + Pl.cuts.length + ' · ' + T('Tisch') + ' ' + f1(Pl.cuts[m.cut].a) + '°'); }

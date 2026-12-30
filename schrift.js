@@ -1123,7 +1123,7 @@
       moves, res: r,
       meta: {
         text: r.text, font: fontLabel(), H: r.st.H, w: r.st.w, bold: r.st.bold, kerf: r.k, feed: f, outFeed: outF,
-        heat, wireS: heat != null && App.wireSFor ? App.wireSFor(heat) : null,
+        heat, wireS: heat != null && App.wireSForHeat ? App.wireSForHeat(matId(), heat) : null,
         block: { w: blk.w, h: blk.h, d: blk.d, x: blockX(), y: blockY() }, topFirst: topFirst(),
         pieces: r.order.length, slits: r.slits, cutLen: r.cutLen, minutes: tmin
       }
