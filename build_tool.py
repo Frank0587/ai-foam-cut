@@ -543,12 +543,24 @@ def run_ui():
     box = ttk.LabelFrame(root, text="Funktionen in der exe"); box.pack(fill="both", expand=False, **pad)
     ttk.Label(box, text="Kern (immer enthalten): " + ", ".join(core), wraplength=700,
               foreground="#555").pack(anchor="w", padx=6, pady=(4, 6))
+
+    canvas = tk.Canvas(box, highlightthickness=0, height=300)
+    vsb = ttk.Scrollbar(box, orient="vertical", command=canvas.yview)
+    inner = ttk.Frame(canvas)
+    win_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+    canvas.configure(yscrollcommand=vsb.set)
+    inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+    canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win_id, width=e.width))
+    canvas.bind_all("<MouseWheel>", lambda e: canvas.yview_scroll(int(-e.delta / 120), "units"))
+    vsb.pack(side="right", fill="y")
+    canvas.pack(side="left", fill="both", expand=True)
+
     vars_ = {}
     demo_vars = {}
     for ft in feats:
         v = tk.BooleanVar(value=bool(ft["default"]))
         vars_[ft["id"]] = v
-        row = ttk.Frame(box); row.pack(fill="x", padx=6, pady=2)
+        row = ttk.Frame(inner); row.pack(fill="x", padx=6, pady=2)
         line = ttk.Frame(row); line.pack(fill="x")
         ttk.Checkbutton(line, text=ft["name"], variable=v).pack(side="left")
         if ft["demo"]:
@@ -603,7 +615,7 @@ def run_ui():
         _v.trace_add("write", lambda *a, fid=_fid: dep_sync(fid))
     # --- Kern selbst als Demo bauen: kein Speichern, kein Export, aber schneiden.
     kern_demo_var = tk.BooleanVar(value=False)
-    kd = ttk.Frame(box); kd.pack(fill="x", padx=6, pady=(6, 2))
+    kd = ttk.Frame(inner); kd.pack(fill="x", padx=6, pady=(6, 2))
     ttk.Checkbutton(kd, text="Kern: nur Demo - kein Speichern und kein Exportieren "
                              "(Schneiden an der Maschine bleibt moeglich)",
                     variable=kern_demo_var).pack(anchor="w")
@@ -613,7 +625,7 @@ def run_ui():
               wraplength=680, foreground="#555", justify="left").pack(anchor="w", padx=24)
     # --- Design-Ausgabe: wie oben, aber "Projekt speichern" (.json) bleibt erlaubt.
     export_lock_var = tk.BooleanVar(value=False)
-    el = ttk.Frame(box); el.pack(fill="x", padx=6, pady=(2, 2))
+    el = ttk.Frame(inner); el.pack(fill="x", padx=6, pady=(2, 2))
     ttk.Checkbutton(el, text="Design-Ausgabe: nur \"Projekt speichern\" + Flugzeug-Export - alles andere sperren",
                     variable=export_lock_var).pack(anchor="w")
     ttk.Label(el, text="Wie \"Kern: nur Demo\", aber das Projekt (.json) laesst sich weiterhin speichern "
@@ -622,7 +634,7 @@ def run_ui():
                        "(DXF/STL/G-Code/GMFC/Einstellungen) ist gesperrt. "
                        "Fuer die frei weitergebbare Design-exe. (\"Kern: nur Demo\" hat Vorrang.)",
               wraplength=680, foreground="#555", justify="left").pack(anchor="w", padx=24)
-    bt = ttk.Frame(box); bt.pack(fill="x", padx=6, pady=4)
+    bt = ttk.Frame(inner); bt.pack(fill="x", padx=6, pady=4)
     ttk.Button(bt, text="Alle", command=lambda: [v.set(True) for v in vars_.values()]).pack(side="left")
     ttk.Button(bt, text="Keine (nur Kern)", command=lambda: [v.set(False) for v in vars_.values()]).pack(side="left", padx=4)
 

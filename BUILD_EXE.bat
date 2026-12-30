@@ -13,10 +13,24 @@ echo.
 set /p VER="Versionsnummer (z.B. 1.25) oder Enter: "
 echo.
 
-where py >nul 2>&1
-if %errorlevel%==0 (set PY=py -3) else (set PY=python)
+set PY=.venv\Scripts\python.exe
+if exist %PY% goto :build
 
+echo  Keine venv gefunden - wird erstellt ...
+where py >nul 2>&1
+if %errorlevel%==0 (set BOOT=py -3) else (set BOOT=python)
+%BOOT% -m venv .venv
+  if %errorlevel% neq 0 (
+    echo  *** VENV ERSTELLEN FEHLGESCHLAGEN ***
+    pause
+    exit /b 1
+  )
+
+:build
+echo.
+echo %PY% build_exe.py %VER%
 %PY% build_exe.py %VER%
+
 set RC=%errorlevel%
 echo.
 if %RC% neq 0 (
