@@ -15,8 +15,10 @@ Linux und macOS packt electron-builder nicht unter Windows - dort laeuft der
 Bau in WSL (siehe wslbuild.py, "Linux-Werkzeuge einrichten"). Unter Linux
 oder macOS laeuft er direkt.
 
-Voraussetzungen: Node.js und die Abhaengigkeiten aus package.json. Einmalig
-  npm install --prefix %USERPROFILE%\\afc-build
+Voraussetzungen: Node.js und die Abhaengigkeiten aus package.json. Fuer Windows einmalig
+  npm install --prefix .\\build_env_electron 
+fuer Linux & co: 
+  npm install --prefix %USERPROFILE%\\afc-build)
 
 Aufruf:  python build_tool_electron.py            (Fenster)
          python build_tool_electron.py --cli ...  (ohne Fenster, siehe --help)
@@ -37,7 +39,8 @@ import build_tool as bt                                    # noqa: E402  Funktio
 import wslbuild as WSL                                     # noqa: E402  Linux/Mac-Bau
 
 PROFILE_DIR = os.path.join(HERE, "build_profiles_electron")
-NODE_MODULES = os.path.join(os.path.expanduser("~"), "afc-build", "node_modules")
+# NODE_MODULES = os.path.join(HERE, "build_env_electron", "node_modules")
+NODE_MODULES = os.path.join(HERE, "build_env_electron", "node_modules")
 NODE_DIR = os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "nodejs")
 OUT_BASE = os.path.join(HERE, "dist-electron")
 STAGE_BASE = os.path.join(HERE, "build")

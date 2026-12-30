@@ -85,8 +85,12 @@ python build_tool_electron.py --cli --target linux
 ```
 
 Dafuer werden Node.js und die Abhaengigkeiten aus `package.json` gebraucht
-(einmalig `npm install --prefix %USERPROFILE%/afc-build`). Die Linux-Ausgabe
+(einmalig `npm install --prefix ./build_env_electron`, ansonsten `npm install --prefix %USERPROFILE%/afc-build`). Die Linux-Ausgabe
 baut electron-builder unter Linux oder in WSL.
+
+Beim Bauen werden Windows Rechte benötigt:
+(Windows-)Einstellungen > System > Erweitert > Für Entwickler > Entwicklermodus = ON 
+(oder als Admin)
 
 ## Dokumentation
 
