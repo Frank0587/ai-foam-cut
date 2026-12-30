@@ -430,7 +430,7 @@
     const fp = feedPair(id), dv = fp.fast - fp.slow;
     if (Math.abs(dv) < 1e-6) return hp.fast;
     const h = hp.slow + (hp.fast - hp.slow) * (v - fp.slow) / dv;
-    return Math.round(Math.min(100, Math.max(0, h)) * 10) / 10;
+    return Math.round(h * 10) / 10;
   }
   // Heizung-Prozent -> S-Wert (M3 S…), skaliert auf $30 des Firmware-Profils.
   function wireSFor(h) {
